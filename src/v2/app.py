@@ -69,11 +69,23 @@ def create_v2_app(db_path: Optional[Path] = None) -> FastAPI:
 
     @router.get("/map/snapshot", response_model=MapSnapshotResponse)
     def map_snapshot(
-        metric: Literal["pop_prob", "precipitation_sum", "temperature_2m_max", "us_aqi_max"] = Query(default="pop_prob"),
+        metric: Literal[
+            "pop_prob",
+            "precipitation_sum",
+            "temperature_2m_max",
+            "us_aqi_max",
+            "wind_speed_10m_max",
+        ] = Query(default="pop_prob"),
         model: Literal["ecmwf_ifs", "gfs_seamless"] = Query(default="ecmwf_ifs"),
         province_id: Optional[int] = Query(default=None, ge=1),
+        date_offset: int = Query(default=0, ge=0, le=6),
     ) -> MapSnapshotResponse:
-        return store.get_map_snapshot(metric=metric, model=model, province_id=province_id)
+        return store.get_map_snapshot(
+            metric=metric,
+            model=model,
+            province_id=province_id,
+            date_offset=date_offset,
+        )
 
     @router.get("/forecast/{unit_id}", response_model=ForecastV2Response)
     def forecast_by_unit(

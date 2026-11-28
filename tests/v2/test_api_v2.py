@@ -80,6 +80,15 @@ def v2_fixture_db(tmp_path: Path) -> Path:
         conn.executemany("INSERT INTO forecasts_daily_latest VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", fc_rows)
         conn.executemany("INSERT INTO ensemble_daily_latest VALUES (?,?,?,?,?,?)", ens_rows)
         conn.executemany("INSERT INTO air_quality_daily VALUES (?,?,?,?,?,?,?,?)", aq_rows)
+
+        today_int = int(today_vn.strftime("%Y%m%d"))
+        wx_hr_rows = [
+            (2, hr, today_int, 61 if hr >= 14 else 2, 1.5 if hr >= 14 else 0.0, 1.5 if hr >= 14 else 0.0, 70 if hr >= 14 else 15, 25.0 + (hr % 12) * 0.6, 75.0, 11.5)
+            for hr in range(24)
+        ]
+        aq_hr_rows = [(5, hr, today_int, 62 + (hr % 5), 18.2, 6.0 if 10 <= hr <= 14 else 0.5) for hr in range(24)]
+        conn.executemany("INSERT INTO weather_hourly_today VALUES (?,?,?,?,?,?,?,?,?,?)", wx_hr_rows)
+        conn.executemany("INSERT INTO air_quality_hourly_today VALUES (?,?,?,?,?,?)", aq_hr_rows)
         conn.commit()
     finally:
         conn.close()
@@ -108,23 +117,36 @@ def test_v2_api_endpoints_end_to_end(v2_fixture_db: Path) -> None:
             r = client.get("/api/v2/locations/search", params={"q": q, "mode": "post_merger"})
             assert r.status_code == 200 and r.json()["total"] >= 1
 
-        # 3. Map snapshot (provinces + wards when province_id passed)
-        for metric in ("pop_prob", "precipitation_sum", "temperature_2m_max", "us_aqi_max"):
-            rm = client.get("/api/v2/map/snapshot", params={"metric": metric, "model": "ecmwf_ifs", "province_id": 1})
+        # 3. Map snapshot (5 metrics, date_offset=0..6, hover fields, wards when province_id passed)
+        for metric in ("pop_prob", "precipitation_sum", "temperature_2m_max", "us_aqi_max", "wind_speed_10m_max"):
+            rm = client.get(
+                "/api/v2/map/snapshot",
+                params={"metric": metric, "model": "ecmwf_ifs", "province_id": 1, "date_offset": 3},
+            )
             assert rm.status_code == 200
             mj = rm.json()
+            assert mj["date_offset"] == 3
+            assert len(mj["available_dates"]) == 7
             assert len(mj["provinces"]) == 5
+            assert mj["provinces"][0]["wind_direction_10m_dominant"] == 135
+            assert mj["provinces"][0]["temperature_2m_max"] == 33.5
             assert len(mj["wards"]) == 1 and mj["wards"][0]["unit_id"] == 37
 
-        # 4. Forecast endpoint (Yesterday + 7d + AQI + Wind cardinal)
-        rf = client.get("/api/v2/forecast/1", params={"model": "ecmwf_ifs"})
-        assert rf.status_code == 200
-        fj = rf.json()
-        assert fj["yesterday"] is not None
-        assert len(fj["daily_7d"]) == 7
-        assert fj["daily_7d"][0]["weekday_vi"] == "Hôm nay"
-        assert fj["air_quality_today"]["aqi_category_vi"] == "Trung bình"
-        assert fj["today_highlights"]["wind_direction_cardinal_vi"] == "Đông Nam"
+        # 4. Forecast endpoint (Yesterday + 24h today_hourly + 7d + AQI + Wind cardinal)
+        for uid_check in (1, 37):
+            rf = client.get(f"/api/v2/forecast/{uid_check}", params={"model": "ecmwf_ifs"})
+            assert rf.status_code == 200
+            fj = rf.json()
+            assert fj["yesterday"] is not None
+            assert len(fj["today_hourly"]) == 24
+            assert fj["today_hourly"][0]["hour_of_day"] == 0 and fj["today_hourly"][0]["hour_label"] == "00:00"
+            assert fj["today_hourly"][23]["hour_of_day"] == 23 and fj["today_hourly"][23]["hour_label"] == "23:00"
+            assert fj["today_hourly"][15]["us_aqi"] is not None
+            assert len(fj["daily_7d"]) == 7
+            if uid_check == 1:
+                assert fj["daily_7d"][0]["weekday_vi"] == "Hôm nay"
+                assert fj["air_quality_today"]["aqi_category_vi"] == "Trung bình"
+                assert fj["today_highlights"]["wind_direction_cardinal_vi"] == "Đông Nam"
 
         # 5. Observations 1..3 units & reject > 3
         today_vn = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date()
@@ -183,5 +205,22 @@ def test_real_v2_local_db_smoke_if_built() -> None:
         rh = client.get("/api/v2/health")
         assert rh.status_code == 200
         assert rh.json()["admin_units_count"] == 745
-        for code_q in ("hoang sa", "truong sa", "ho chi minh"):
-            assert client.get("/api/v2/locations/search", params={"q": code_q}).json()["total"] >= 1
+        for code_q in ("hoang sa", "truong sa", "ho chi minh", "phuong sai gon"):
+            res = client.get("/api/v2/locations/search", params={"q": code_q}).json()
+            assert res["total"] >= 1
+            uid = res["results"][0]["unit_id"]
+            fc = client.get(f"/api/v2/forecast/{uid}", params={"model": "ecmwf_ifs"})
+            assert fc.status_code == 200
+            fcj = fc.json()
+            assert len(fcj["today_hourly"]) == 24
+            assert [h["hour_of_day"] for h in fcj["today_hourly"]] == list(range(24))
+
+        rm_wind = client.get(
+            "/api/v2/map/snapshot",
+            params={"metric": "wind_speed_10m_max", "model": "ecmwf_ifs", "date_offset": 3},
+        )
+        assert rm_wind.status_code == 200
+        mwj = rm_wind.json()
+        assert mwj["date_offset"] == 3
+        assert len(mwj["available_dates"]) == 7
+        assert mwj["provinces"][0]["wind_direction_10m_dominant"] is not None

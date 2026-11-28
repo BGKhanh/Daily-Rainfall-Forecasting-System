@@ -54,6 +54,14 @@ class MapMetricValue(BaseModel):
     value: Optional[float] = None
     lat: float
     lon: float
+    weather_code: Optional[int] = None
+    pop_prob: Optional[float] = None
+    precipitation_sum: Optional[float] = None
+    temperature_2m_min: Optional[float] = None
+    temperature_2m_max: Optional[float] = None
+    us_aqi_max: Optional[int] = None
+    wind_speed_10m_max: Optional[float] = None
+    wind_direction_10m_dominant: Optional[int] = None
 
 
 class MapColorStop(BaseModel):
@@ -63,14 +71,38 @@ class MapColorStop(BaseModel):
 
 
 class MapSnapshotResponse(BaseModel):
-    metric: Literal["pop_prob", "precipitation_sum", "temperature_2m_max", "us_aqi_max"]
+    metric: Literal[
+        "pop_prob",
+        "precipitation_sum",
+        "temperature_2m_max",
+        "us_aqi_max",
+        "wind_speed_10m_max",
+    ]
     metric_label_vi: str
     unit: str
     model: str
     date: str
+    date_offset: int = 0
+    available_dates: List[str] = Field(default_factory=list)
     color_stops: List[MapColorStop]
     provinces: List[MapMetricValue]
     wards: List[MapMetricValue] = Field(default_factory=list)
+
+
+class HourlyPointV2(BaseModel):
+    hour_of_day: int
+    hour_label: str
+    date: str
+    weather_code: Optional[int] = None
+    precipitation_probability: Optional[int] = None
+    precipitation_mm: Optional[float] = None
+    rain_mm: Optional[float] = None
+    temperature_c: Optional[float] = None
+    relative_humidity_pct: Optional[float] = None
+    wind_speed_kmh: Optional[float] = None
+    us_aqi: Optional[int] = None
+    pm2_5: Optional[float] = None
+    uv_index: Optional[float] = None
 
 
 class YesterdayWeatherItem(BaseModel):
@@ -125,6 +157,7 @@ class ForecastV2Response(BaseModel):
     unit: LocationSearchItem
     model: Literal["ecmwf_ifs", "gfs_seamless"]
     yesterday: Optional[YesterdayWeatherItem] = None
+    today_hourly: List[HourlyPointV2] = Field(default_factory=list)
     daily_7d: List[ForecastDayItem]
     air_quality_today: AirQualityToday
     today_highlights: TodayHighlights

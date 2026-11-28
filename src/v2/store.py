@@ -16,6 +16,7 @@ from src.v2.schemas import (
     ForecastDayItem,
     ForecastV2Response,
     HealthV2Response,
+    HourlyPointV2,
     LocationSearchItem,
     LocationSearchResponse,
     MapColorStop,
@@ -35,14 +36,14 @@ VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 
 MAP_METRIC_CONFIG: Dict[str, Dict[str, Any]] = {
     "pop_prob": {
-        "label_vi": "Xác suất mưa hôm nay",
+        "label_vi": "Xác suất mưa",
         "unit": "%",
         "stops": [
             MapColorStop(threshold=0, color="#f1f5f9", label_vi="0% (Khô ráo)"),
             MapColorStop(threshold=25, color="#bae6fd", label_vi="25%"),
             MapColorStop(threshold=50, color="#38bdf8", label_vi="50%"),
             MapColorStop(threshold=75, color="#0284c7", label_vi="75%"),
-            MapColorStop(threshold=90, color="#1e3a8a", label_vi="90–100%"),
+            MapColorStop(threshold=90, color="#1d4ed8", label_vi="90–100%"),
         ],
     },
     "precipitation_sum": {
@@ -52,8 +53,8 @@ MAP_METRIC_CONFIG: Dict[str, Dict[str, Any]] = {
             MapColorStop(threshold=0, color="#f8fafc", label_vi="0 mm"),
             MapColorStop(threshold=2, color="#bae6fd", label_vi="Mưa nhỏ (2 mm)"),
             MapColorStop(threshold=10, color="#38bdf8", label_vi="Mưa vừa (10 mm)"),
-            MapColorStop(threshold=30, color="#2563eb", label_vi="Mưa to (30 mm)"),
-            MapColorStop(threshold=60, color="#4c1d95", label_vi="Rất to (>= 60 mm)"),
+            MapColorStop(threshold=30, color="#0284c7", label_vi="Mưa to (30 mm)"),
+            MapColorStop(threshold=60, color="#4f46e5", label_vi="Rất to (>= 60 mm)"),
         ],
     },
     "temperature_2m_max": {
@@ -61,21 +62,32 @@ MAP_METRIC_CONFIG: Dict[str, Dict[str, Any]] = {
         "unit": "°C",
         "stops": [
             MapColorStop(threshold=15, color="#bfdbfe", label_vi="15°C"),
-            MapColorStop(threshold=22, color="#93c5fd", label_vi="22°C"),
+            MapColorStop(threshold=22, color="#7dd3fc", label_vi="22°C"),
             MapColorStop(threshold=28, color="#fde68a", label_vi="28°C"),
             MapColorStop(threshold=33, color="#fb923c", label_vi="33°C"),
-            MapColorStop(threshold=37, color="#dc2626", label_vi=">= 37°C"),
+            MapColorStop(threshold=37, color="#ef4444", label_vi=">= 37°C"),
         ],
     },
     "us_aqi_max": {
-        "label_vi": "Chỉ số chất lượng không khí (AQI)",
+        "label_vi": "Chất lượng không khí (AQI)",
         "unit": "AQI",
         "stops": [
-            MapColorStop(threshold=0, color="#16a34a", label_vi="0–50 (Tốt)"),
+            MapColorStop(threshold=0, color="#22c55e", label_vi="0–50 (Tốt)"),
             MapColorStop(threshold=51, color="#eab308", label_vi="51–100 (Trung bình)"),
             MapColorStop(threshold=101, color="#f97316", label_vi="101–150 (Kém)"),
-            MapColorStop(threshold=151, color="#dc2626", label_vi="151–200 (Xấu)"),
-            MapColorStop(threshold=201, color="#7e22ce", label_vi=">= 201 (Rất xấu)"),
+            MapColorStop(threshold=151, color="#ef4444", label_vi="151–200 (Xấu)"),
+            MapColorStop(threshold=201, color="#9333ea", label_vi=">= 201 (Rất xấu)"),
+        ],
+    },
+    "wind_speed_10m_max": {
+        "label_vi": "Tốc độ gió cực đại",
+        "unit": "km/h",
+        "stops": [
+            MapColorStop(threshold=0, color="#ecfeff", label_vi="Êm (< 10)"),
+            MapColorStop(threshold=10, color="#99f6e4", label_vi="Nhẹ (10–20)"),
+            MapColorStop(threshold=20, color="#2dd4bf", label_vi="Vừa (20–30)"),
+            MapColorStop(threshold=30, color="#0ea5e9", label_vi="Mạnh (30–45)"),
+            MapColorStop(threshold=45, color="#6366f1", label_vi="Rất mạnh (>= 45)"),
         ],
     },
 }
@@ -387,65 +399,88 @@ class V2WeatherStore:
         metric: str = "pop_prob",
         model: str = "ecmwf_ifs",
         province_id: Optional[int] = None,
+        date_offset: int = 0,
     ) -> MapSnapshotResponse:
         if metric not in MAP_METRIC_CONFIG:
             raise ValueError(f"Unsupported metric: {metric}")
+        if not (0 <= date_offset <= 6):
+            raise ValueError("date_offset phải nằm trong khoảng 0..6.")
         conn = self._conn()
-        today_int = self._resolve_today_int(conn, model=model)
+        base_today_int = self._resolve_today_int(conn, model=model)
+        base_dt = datetime.strptime(str(base_today_int), "%Y%m%d").date()
+        target_dt = base_dt + timedelta(days=int(date_offset))
+        target_int = int(target_dt.strftime("%Y%m%d"))
+        available_dates = [(base_dt + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)]
         cfg = MAP_METRIC_CONFIG[metric]
 
-        def _query_units(where_sql: str, params: Sequence[Any]) -> List[MapMetricValue]:
-            if metric == "pop_prob":
-                sql = f"""
-                    SELECT a.unit_id, a.code, a.name_vi, a.unit_type, a.parent_province_id, a.lat, a.lon,
-                           ROUND(e.pop_prob * 100.0, 1) AS metric_val
-                    FROM admin_units a
-                    LEFT JOIN unit_grid_map m ON a.unit_id = m.unit_id AND m.model_id = 'ecmwf_ifs025'
-                    LEFT JOIN ensemble_daily_latest e ON m.cell_id = e.cell_id AND e.date_int = ?
-                    WHERE {where_sql}
-                    ORDER BY a.unit_id
-                """
-                qparams = (today_int, *params)
-            elif metric in ("precipitation_sum", "temperature_2m_max"):
-                col = metric
-                sql = f"""
-                    SELECT a.unit_id, a.code, a.name_vi, a.unit_type, a.parent_province_id, a.lat, a.lon,
-                           f.{col} AS metric_val
-                    FROM admin_units a
-                    LEFT JOIN unit_grid_map m ON a.unit_id = m.unit_id AND m.model_id = ?
-                    LEFT JOIN forecasts_daily_latest f ON m.cell_id = f.cell_id AND f.model_id = ? AND f.date_int = ?
-                    WHERE {where_sql}
-                    ORDER BY a.unit_id
-                """
-                qparams = (model, model, today_int, *params)
-            else:
-                # us_aqi_max
-                sql = f"""
-                    SELECT a.unit_id, a.code, a.name_vi, a.unit_type, a.parent_province_id, a.lat, a.lon,
-                           aq.us_aqi_max AS metric_val
-                    FROM admin_units a
-                    LEFT JOIN unit_grid_map m ON a.unit_id = m.unit_id AND m.model_id = 'cams_global'
-                    LEFT JOIN air_quality_daily aq ON m.cell_id = aq.cell_id AND aq.date_int = ?
-                    WHERE {where_sql}
-                    ORDER BY a.unit_id
-                """
-                qparams = (today_int, *params)
+        metric_col_map = {
+            "pop_prob": "pop_prob_pct",
+            "precipitation_sum": "precipitation_sum",
+            "temperature_2m_max": "temperature_2m_max",
+            "us_aqi_max": "us_aqi_max",
+            "wind_speed_10m_max": "wind_speed_10m_max",
+        }
+        val_key = metric_col_map[metric]
 
-            rows = conn.execute(sql, qparams).fetchall()
-            return [
-                MapMetricValue(
-                    unit_id=int(r["unit_id"]),
-                    code=str(r["code"]),
-                    name_vi=str(r["name_vi"]),
-                    unit_type=str(r["unit_type"]),
-                    parent_province_id=r["parent_province_id"],
-                    is_island=str(r["unit_type"]) == "island",
-                    value=float(r["metric_val"]) if r["metric_val"] is not None else None,
-                    lat=float(r["lat"]),
-                    lon=float(r["lon"]),
+        def _query_units(where_sql: str, params: Sequence[Any]) -> List[MapMetricValue]:
+            sql = f"""
+                SELECT a.unit_id, a.code, a.name_vi, a.unit_type, a.parent_province_id, a.lat, a.lon,
+                       f.weather_code,
+                       ROUND(e.pop_prob * 100.0, 1) AS pop_prob_pct,
+                       f.precipitation_sum,
+                       f.temperature_2m_min,
+                       f.temperature_2m_max,
+                       aq.us_aqi_max,
+                       f.wind_speed_10m_max,
+                       f.wind_direction_10m_dominant
+                FROM admin_units a
+                LEFT JOIN unit_grid_map mf ON a.unit_id = mf.unit_id AND mf.model_id = ?
+                LEFT JOIN forecasts_daily_latest f ON mf.cell_id = f.cell_id AND f.model_id = ? AND f.date_int = ?
+                LEFT JOIN unit_grid_map me ON a.unit_id = me.unit_id AND me.model_id = 'ecmwf_ifs025'
+                LEFT JOIN ensemble_daily_latest e ON me.cell_id = e.cell_id AND e.date_int = ?
+                LEFT JOIN unit_grid_map ma ON a.unit_id = ma.unit_id AND ma.model_id = 'cams_global'
+                LEFT JOIN air_quality_daily aq ON ma.cell_id = aq.cell_id AND aq.date_int = ?
+                WHERE {where_sql}
+                ORDER BY a.unit_id
+            """
+            rows = conn.execute(sql, (model, model, target_int, target_int, target_int, *params)).fetchall()
+            out: List[MapMetricValue] = []
+            for r in rows:
+                raw_val = r[val_key]
+                out.append(
+                    MapMetricValue(
+                        unit_id=int(r["unit_id"]),
+                        code=str(r["code"]),
+                        name_vi=str(r["name_vi"]),
+                        unit_type=str(r["unit_type"]),
+                        parent_province_id=r["parent_province_id"],
+                        is_island=str(r["unit_type"]) == "island",
+                        value=float(raw_val) if raw_val is not None else None,
+                        lat=float(r["lat"]),
+                        lon=float(r["lon"]),
+                        weather_code=int(r["weather_code"]) if r["weather_code"] is not None else None,
+                        pop_prob=float(r["pop_prob_pct"]) if r["pop_prob_pct"] is not None else None,
+                        precipitation_sum=(
+                            float(r["precipitation_sum"]) if r["precipitation_sum"] is not None else None
+                        ),
+                        temperature_2m_min=(
+                            float(r["temperature_2m_min"]) if r["temperature_2m_min"] is not None else None
+                        ),
+                        temperature_2m_max=(
+                            float(r["temperature_2m_max"]) if r["temperature_2m_max"] is not None else None
+                        ),
+                        us_aqi_max=int(r["us_aqi_max"]) if r["us_aqi_max"] is not None else None,
+                        wind_speed_10m_max=(
+                            float(r["wind_speed_10m_max"]) if r["wind_speed_10m_max"] is not None else None
+                        ),
+                        wind_direction_10m_dominant=(
+                            int(r["wind_direction_10m_dominant"])
+                            if r["wind_direction_10m_dominant"] is not None
+                            else None
+                        ),
+                    )
                 )
-                for r in rows
-            ]
+            return out
 
         provinces = _query_units("a.is_active = 1 AND a.unit_type IN ('province', 'island')", ())
         wards = (
@@ -459,7 +494,9 @@ class V2WeatherStore:
             metric_label_vi=cfg["label_vi"],
             unit=cfg["unit"],
             model=model,
-            date=_int_to_iso(today_int) or "",
+            date=target_dt.strftime("%Y-%m-%d"),
+            date_offset=int(date_offset),
+            available_dates=available_dates,
             color_stops=cfg["stops"],
             provinces=provinces,
             wards=wards,
@@ -488,6 +525,7 @@ class V2WeatherStore:
             return int(r["cell_id"]) if r is not None else None
 
         fc_cid = _cell_for(model)
+        ecmwf_cid = _cell_for("ecmwf_ifs")
         era5_cid = _cell_for("era5_seamless")
         ens_cid = _cell_for("ecmwf_ifs025")
         aq_cid = _cell_for("cams_global")
@@ -611,10 +649,70 @@ class V2WeatherStore:
             precipitation_hours=t_row["precipitation_hours"] if t_row else None,
         )
 
+        # Today 24-hour breakdown (weather_hourly_today + air_quality_hourly_today)
+        wx_hr_map: Dict[int, sqlite3.Row] = {}
+        if ecmwf_cid is not None:
+            for hrow in conn.execute(
+                "SELECT * FROM weather_hourly_today WHERE cell_id = ? ORDER BY hour_of_day",
+                (ecmwf_cid,),
+            ).fetchall():
+                wx_hr_map[int(hrow["hour_of_day"])] = hrow
+
+        aq_hr_map: Dict[int, sqlite3.Row] = {}
+        if aq_cid is not None:
+            for arow in conn.execute(
+                "SELECT * FROM air_quality_hourly_today WHERE cell_id = ? ORDER BY hour_of_day",
+                (aq_cid,),
+            ).fetchall():
+                aq_hr_map[int(arow["hour_of_day"])] = arow
+
+        today_hourly: List[HourlyPointV2] = []
+        if wx_hr_map or aq_hr_map:
+            sample_hr = next(iter(wx_hr_map.values()), next(iter(aq_hr_map.values()), None))
+            hourly_iso = (
+                _int_to_iso(int(sample_hr["date_int"]))
+                if sample_hr is not None and sample_hr["date_int"]
+                else today_dt.strftime("%Y-%m-%d")
+            )
+            for hr in range(24):
+                wxh = wx_hr_map.get(hr)
+                aqh = aq_hr_map.get(hr)
+                row_date = _int_to_iso(int(wxh["date_int"])) if wxh and wxh["date_int"] else (hourly_iso or "")
+                today_hourly.append(
+                    HourlyPointV2(
+                        hour_of_day=hr,
+                        hour_label=f"{hr:02d}:00",
+                        date=row_date,
+                        weather_code=int(wxh["weather_code"]) if wxh and wxh["weather_code"] is not None else None,
+                        precipitation_probability=(
+                            int(wxh["precipitation_probability"])
+                            if wxh and wxh["precipitation_probability"] is not None
+                            else None
+                        ),
+                        precipitation_mm=(
+                            float(wxh["precipitation"]) if wxh and wxh["precipitation"] is not None else None
+                        ),
+                        rain_mm=float(wxh["rain"]) if wxh and wxh["rain"] is not None else None,
+                        temperature_c=float(wxh["temperature_2m"]) if wxh and wxh["temperature_2m"] is not None else None,
+                        relative_humidity_pct=(
+                            float(wxh["relative_humidity_2m"])
+                            if wxh and wxh["relative_humidity_2m"] is not None
+                            else None
+                        ),
+                        wind_speed_kmh=(
+                            float(wxh["wind_speed_10m"]) if wxh and wxh["wind_speed_10m"] is not None else None
+                        ),
+                        us_aqi=int(aqh["us_aqi"]) if aqh and aqh["us_aqi"] is not None else None,
+                        pm2_5=float(aqh["pm2_5"]) if aqh and aqh["pm2_5"] is not None else None,
+                        uv_index=float(aqh["uv_index"]) if aqh and aqh["uv_index"] is not None else None,
+                    )
+                )
+
         return ForecastV2Response(
             unit=unit_info,
             model=model,  # type: ignore[arg-type]
             yesterday=yesterday,
+            today_hourly=today_hourly,
             daily_7d=daily_7d,
             air_quality_today=air_quality_today,
             today_highlights=today_highlights,
