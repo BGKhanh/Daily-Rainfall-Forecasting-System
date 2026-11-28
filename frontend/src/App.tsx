@@ -35,7 +35,6 @@ export default function App() {
   const [health, setHealth] = useState<HealthV2Response | null>(null);
   const [model, setModel] = useState<ForecastModelId>("ecmwf_ifs");
   const [metric, setMetric] = useState<MapOverlayMetric>("pop_prob");
-  const [dateOffset, setDateOffset] = useState<number>(0);
 
   const [selectedUnit, setSelectedUnit] = useState<LocationSearchItem | null>(null);
   const [selectedUnitId, setSelectedUnitId] = useState<number | null>(null);
@@ -108,7 +107,7 @@ export default function App() {
       : null;
 
   useEffect(() => {
-    const cacheKey = `${metric}|${model}|${provinceContextId ?? "all"}|${dateOffset}`;
+    const cacheKey = `${metric}|${model}|${provinceContextId ?? "all"}`;
     const cached = snapshotCacheRef.current.get(cacheKey);
     if (cached) {
       setSnapshot(cached);
@@ -118,7 +117,7 @@ export default function App() {
 
     const ctrl = new AbortController();
     setMapLoading(true);
-    fetchMapSnapshotV2(metric, model, provinceContextId, dateOffset, ctrl.signal)
+    fetchMapSnapshotV2(metric, model, provinceContextId, 0, ctrl.signal)
       .then((res) => {
         snapshotCacheRef.current.set(cacheKey, res);
         setSnapshot(res);
@@ -128,7 +127,7 @@ export default function App() {
         if (!ctrl.signal.aborted) setMapLoading(false);
       });
     return () => ctrl.abort();
-  }, [metric, model, provinceContextId, dateOffset]);
+  }, [metric, model, provinceContextId]);
 
   const handleSelectUnitFromSearch = (unit: LocationSearchItem) => {
     setSelectedUnit(unit);
@@ -150,10 +149,7 @@ export default function App() {
             <div className="v2-brand-mark" aria-hidden="true">
               VN
             </div>
-            <div>
-              <h1 className="v2-brand-title">{VI.appTitle}</h1>
-              <p className="v2-brand-sub">{VI.appSubtitle}</p>
-            </div>
+            <span className="v2-brand-title">{VI.appTitle}</span>
           </div>
 
           <nav className="v2-nav" aria-label="Điều hướng chính">
@@ -184,8 +180,6 @@ export default function App() {
                 snapshot={snapshot}
                 metric={metric}
                 onMetricChange={setMetric}
-                dateOffset={dateOffset}
-                onDateOffsetChange={setDateOffset}
                 selectedUnit={selectedUnit}
                 onSelectUnitId={handleSelectUnitIdFromMap}
                 loading={mapLoading}

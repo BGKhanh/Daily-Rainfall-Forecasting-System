@@ -59,9 +59,8 @@ export const ForecastPanelV2: React.FC<ForecastPanelV2Props> = ({
   useEffect(() => {
     const strip = hourlyStripRef.current;
     const card = currentHourCardRef.current;
-    if (strip && card && typeof strip.scrollTo === "function") {
-      const targetLeft = card.offsetLeft - strip.clientWidth / 2 + card.clientWidth / 2;
-      strip.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
+    if (strip && card) {
+      strip.scrollLeft = Math.max(0, card.offsetLeft - 8);
     }
   }, [forecast?.unit.unit_id, forecast?.today_hourly?.length]);
 

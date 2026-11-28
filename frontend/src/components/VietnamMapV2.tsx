@@ -30,8 +30,6 @@ interface VietnamMapV2Props {
   snapshot: MapSnapshotResponse | null;
   metric: MapOverlayMetric;
   onMetricChange: (metric: MapOverlayMetric) => void;
-  dateOffset: number;
-  onDateOffsetChange: (nextOffset: number | ((prev: number) => number)) => void;
   selectedUnit: LocationSearchItem | null;
   onSelectUnitId: (unitId: number) => void;
   loading: boolean;
@@ -39,8 +37,20 @@ interface VietnamMapV2Props {
 
 const DEFAULT_CENTER: [number, number] = [107.8, 14.7];
 const DEFAULT_ZOOM = 4.55;
+const VN_FULL_BOUNDS: [[number, number], [number, number]] = [
+  [102.0, 8.0],
+  [115.2, 23.6],
+];
 const WARD_ZOOM_THRESHOLD = 8.5;
 const HANOI_COORDS: [number, number] = [105.8542, 21.0285];
+
+function getFitPadding(map: MapLibreMap) {
+  const width =
+    typeof map.getContainer === "function" ? map.getContainer().clientWidth : 640;
+  return width <= 520
+    ? { top: 24, right: 16, bottom: 108, left: 14 }
+    : { top: 22, right: 20, bottom: 62, left: 16 };
+}
 
 const METRIC_OPTIONS: Array<{ id: MapOverlayMetric; label: string }> = [
   { id: "pop_prob", label: VI.map.metricLabels.pop_prob },
@@ -61,15 +71,15 @@ interface GeoLabelAnchor {
 }
 
 const GEO_LABELS: GeoLabelAnchor[] = [
-  { id: "hanoi", label: "Hà Nội", lon: 105.8542, lat: 21.0285, kind: "capital", minZoom: 3.5, maxZoom: 8.99 },
-  { id: "lao", label: "Lào", lon: 102.6, lat: 19.3, kind: "country", minZoom: 3.8, maxZoom: 8.5 },
-  { id: "campuchia", label: "Campuchia", lon: 104.8, lat: 12.6, kind: "country", minZoom: 3.8, maxZoom: 8.5 },
-  { id: "trungquoc", label: "Trung Quốc", lon: 106.4, lat: 23.8, kind: "country", minZoom: 3.8, maxZoom: 7.5 },
-  { id: "hainam", label: "Đảo Hải Nam", lon: 109.7, lat: 19.2, kind: "island", minZoom: 4.2, maxZoom: 8.2 },
-  { id: "vinhbacbo", label: "Vịnh Bắc Bộ", lon: 107.8, lat: 19.8, kind: "sea", minZoom: 4.4, maxZoom: 8.2 },
-  { id: "biendong", label: "Biển Đông", lon: 113.5, lat: 13.8, kind: "sea", minZoom: 3.8, maxZoom: 8.0 },
-  { id: "hoangsa", label: "Quần đảo Hoàng Sa", lon: 112.1, lat: 16.5, kind: "island", minZoom: 4.2, maxZoom: 11.5 },
-  { id: "truongsa", label: "Quần đảo Trường Sa", lon: 112.5, lat: 9.2, kind: "island", minZoom: 4.2, maxZoom: 11.5 },
+  { id: "hanoi", label: "Hà Nội", lon: 105.8542, lat: 21.0285, kind: "capital", minZoom: 3.2, maxZoom: 8.99 },
+  { id: "lao", label: "Lào", lon: 102.6, lat: 19.3, kind: "country", minZoom: 3.2, maxZoom: 8.5 },
+  { id: "campuchia", label: "Campuchia", lon: 104.8, lat: 12.6, kind: "country", minZoom: 3.2, maxZoom: 8.5 },
+  { id: "trungquoc", label: "Trung Quốc", lon: 106.4, lat: 23.8, kind: "country", minZoom: 3.2, maxZoom: 7.5 },
+  { id: "hainam", label: "Đảo Hải Nam", lon: 109.7, lat: 19.2, kind: "island", minZoom: 4.0, maxZoom: 8.2 },
+  { id: "vinhbacbo", label: "Vịnh Bắc Bộ", lon: 107.8, lat: 19.8, kind: "sea", minZoom: 3.2, maxZoom: 8.2 },
+  { id: "biendong", label: "Biển Đông", lon: 113.5, lat: 13.8, kind: "sea", minZoom: 3.2, maxZoom: 8.0 },
+  { id: "hoangsa", label: "Quần đảo Hoàng Sa", lon: 112.1, lat: 16.5, kind: "island", minZoom: 3.2, maxZoom: 11.5 },
+  { id: "truongsa", label: "Quần đảo Trường Sa", lon: 112.5, lat: 9.2, kind: "island", minZoom: 3.2, maxZoom: 11.5 },
 ];
 
 // Module-level TopoJSON cache so tab switching renders instantaneously without re-fetching
@@ -261,21 +271,10 @@ function enrichCollection(
   return { type: "FeatureCollection", features };
 }
 
-function formatSliderDateLabel(isoDate: string | undefined, offset: number): string {
-  if (!isoDate) return offset === 0 ? "Hôm nay" : `+${offset} ngày`;
-  if (offset === 0) return `Hôm nay • ${formatShortDateVi(isoDate)}`;
-  const dt = new Date(`${isoDate}T00:00:00`);
-  const weekdays = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
-  const wd = Number.isNaN(dt.getTime()) ? `+${offset}n` : weekdays[dt.getDay()];
-  return `${wd} • ${formatShortDateVi(isoDate)}`;
-}
-
 export const VietnamMapV2: React.FC<VietnamMapV2Props> = ({
   snapshot,
   metric,
   onMetricChange,
-  dateOffset,
-  onDateOffsetChange,
   selectedUnit,
   onSelectUnitId,
   loading,
@@ -291,7 +290,6 @@ export const VietnamMapV2: React.FC<VietnamMapV2Props> = ({
 
   const [zoomLevel, setZoomLevel] = useState<number>(DEFAULT_ZOOM);
   const [geoRevision, setGeoRevision] = useState<number>(0);
-  const [playing, setPlaying] = useState<boolean>(false);
   const [projectedLabels, setProjectedLabels] = useState<
     Array<GeoLabelAnchor & { x: number; y: number }>
   >([]);
@@ -440,7 +438,7 @@ export const VietnamMapV2: React.FC<VietnamMapV2Props> = ({
       container,
       center: DEFAULT_CENTER,
       zoom: DEFAULT_ZOOM,
-      minZoom: 3.8,
+      minZoom: 3.2,
       maxZoom: 13.5,
       attributionControl: false,
       canvasContextAttributes: { preserveDrawingBuffer: true },
@@ -751,6 +749,10 @@ export const VietnamMapV2: React.FC<VietnamMapV2Props> = ({
     map.on("load", async () => {
       if (cancelled) return;
       mapLoadedRef.current = true;
+      if (typeof map.fitBounds === "function") {
+        map.fitBounds(VN_FULL_BOUNDS, { padding: getFitPadding(map), duration: 0 });
+        setZoomLevel(Number(map.getZoom().toFixed(2)));
+      }
       if (typeof map.hasImage === "function" && typeof map.addImage === "function") {
         if (!map.hasImage("capital-star")) {
           map.addImage("capital-star", createCapitalStarImage());
@@ -819,15 +821,6 @@ export const VietnamMapV2: React.FC<VietnamMapV2Props> = ({
     latestSyncRef.current();
   }, [snapshot, metric, provinceEntryMap, wardEntryMap, selectedUnit, activeProvinceId, zoomLevel, geoRevision]);
 
-  // 7-day forecast playback timer (~1.1s per step)
-  useEffect(() => {
-    if (!playing) return;
-    const timer = window.setInterval(() => {
-      onDateOffsetChange((prev) => (prev + 1) % 7);
-    }, 1100);
-    return () => window.clearInterval(timer);
-  }, [playing, onDateOffsetChange]);
-
   const prevUnitIdRef = useRef<number | null>(null);
   useEffect(() => {
     const map = mapRef.current;
@@ -853,11 +846,15 @@ export const VietnamMapV2: React.FC<VietnamMapV2Props> = ({
   const handleResetView = () => {
     const map = mapRef.current;
     if (!map) return;
-    map.flyTo({
-      center: DEFAULT_CENTER,
-      zoom: DEFAULT_ZOOM,
-      duration: 450,
-    });
+    if (typeof map.fitBounds === "function") {
+      map.fitBounds(VN_FULL_BOUNDS, { padding: getFitPadding(map), duration: 450 });
+    } else {
+      map.flyTo({
+        center: DEFAULT_CENTER,
+        zoom: DEFAULT_ZOOM,
+        duration: 450,
+      });
+    }
   };
 
   // Clamp hover tooltip inside map wrap so it never clips off right/bottom
@@ -869,9 +866,6 @@ export const VietnamMapV2: React.FC<VietnamMapV2Props> = ({
     const top = Math.min(Math.max(10, hoverState.y + 14), Math.max(10, wrapH - 142));
     return { left, top };
   }, [hoverState]);
-
-  const availableDates = snapshot?.available_dates ?? [];
-  const activeDateIso = availableDates[dateOffset] ?? snapshot?.date;
 
   return (
     <section className="v2-card v2-map-card" aria-label={VI.map.title}>
@@ -899,7 +893,6 @@ export const VietnamMapV2: React.FC<VietnamMapV2Props> = ({
         className="v2-map-canvas-wrap"
         data-testid="vietnam-map-v2"
         data-zoom={zoomLevel}
-        data-date-offset={dateOffset}
         data-selected-unit-id={selectedUnit?.unit_id ?? ""}
       >
         <div ref={mapNodeRef} className="v2-map-canvas" />
@@ -974,34 +967,6 @@ export const VietnamMapV2: React.FC<VietnamMapV2Props> = ({
             </div>
           </div>
         )}
-      </div>
-
-      <div className="v2-time-player" aria-label="Điều khiển mốc thời gian 7 ngày">
-        <button
-          type="button"
-          className={`v2-play-btn ${playing ? "is-playing" : ""}`}
-          onClick={() => setPlaying((p) => !p)}
-        >
-          {playing ? "⏸ Dừng" : "▶ Phát"}
-        </button>
-
-        <input
-          type="range"
-          min={0}
-          max={6}
-          step={1}
-          value={dateOffset}
-          onChange={(e) => {
-            setPlaying(false);
-            onDateOffsetChange(Number(e.target.value));
-          }}
-          className="v2-time-slider"
-          aria-label="Chọn ngày dự báo trên bản đồ"
-        />
-
-        <span className="v2-time-date-pill">
-          {formatSliderDateLabel(activeDateIso, dateOffset)}
-        </span>
       </div>
 
       <p className="v2-map-footnote">
