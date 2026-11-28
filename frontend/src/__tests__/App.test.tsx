@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 // Mock MapLibre GL JS & CSS cleanly for jsdom tests
 vi.mock("maplibre-gl/dist/maplibre-gl.css", () => ({}));
@@ -18,6 +18,8 @@ vi.mock("maplibre-gl", () => {
     };
     addControl = vi.fn();
     flyTo = vi.fn();
+    fitBounds = vi.fn();
+    getContainer = vi.fn(() => ({ clientWidth: 640 }));
     getZoom = vi.fn(() => 4.55);
     getCanvas = vi.fn(() => ({ style: { cursor: "" } }));
     getSource = vi.fn((id: string) => this.sources[id]);
@@ -54,6 +56,7 @@ import App from "../App";
 import type {
   ForecastV2Response,
   HealthV2Response,
+  HourlyObservationsV2Response,
   LocationSearchItem,
   MapSnapshotResponse,
   ObservationsV2Response,
@@ -61,7 +64,7 @@ import type {
 
 const HCMC_UNIT: LocationSearchItem = {
   unit_id: 29,
-  code: "VN_P_29",
+  code: "79",
   name_vi: "Thành phố Hồ Chí Minh",
   unit_type: "province",
   parent_province_id: null,
@@ -73,6 +76,44 @@ const HCMC_UNIT: LocationSearchItem = {
   legacy_name_vi: null,
   legacy_level: null,
   mapping_note: null,
+};
+
+const SAI_GON_WARD: LocationSearchItem = {
+  unit_id: 37,
+  code: "26734",
+  name_vi: "Phường Sài Gòn",
+  unit_type: "ward",
+  parent_province_id: 29,
+  parent_province_name_vi: "Thành phố Hồ Chí Minh",
+  lat: 10.775,
+  lon: 106.701,
+  elevation_m: 8,
+  is_island: false,
+  legacy_name_vi: null,
+  legacy_level: null,
+  mapping_note: null,
+};
+
+const HANOI_UNIT: LocationSearchItem = {
+  unit_id: 2,
+  code: "01",
+  name_vi: "Thành phố Hà Nội",
+  unit_type: "province",
+  parent_province_id: null,
+  parent_province_name_vi: null,
+  lat: 21.0285,
+  lon: 105.8542,
+  elevation_m: 19,
+  is_island: false,
+  legacy_name_vi: null,
+  legacy_level: null,
+  mapping_note: null,
+};
+
+const UNIT_CATALOG: Record<number, LocationSearchItem> = {
+  29: HCMC_UNIT,
+  37: SAI_GON_WARD,
+  2: HANOI_UNIT,
 };
 
 const BINH_DUONG_LEGACY: LocationSearchItem = {
@@ -275,12 +316,63 @@ const MOCK_OBS: ObservationsV2Response = {
         max_daily_rain_date: "2026-11-18",
         max_temp_c: 32.0,
         min_temp_c: 24.2,
+        avg_aqi: 65.0,
         max_aqi: 68,
         max_uv: 7.5,
+        max_wind_kmh: 17.5,
       },
     },
   ],
 };
+
+function buildDynamicObsResponse(unitIds: number[]): ObservationsV2Response {
+  return {
+    ...MOCK_OBS,
+    series: unitIds.map((uid, idx) => {
+      const base = MOCK_OBS.series[0];
+      const loc = UNIT_CATALOG[uid] ?? HCMC_UNIT;
+      return {
+        ...base,
+        location: loc,
+        summary: {
+          ...base.summary,
+          total_precip_mm: Number((18.7 + idx * 3.1).toFixed(1)),
+          avg_aqi: Number((65 + idx * 7.5).toFixed(1)),
+          max_aqi: 68 + idx * 10,
+        },
+      };
+    }),
+  };
+}
+
+function buildDynamicHourlyObsResponse(unitIds: number[]): HourlyObservationsV2Response {
+  return {
+    date: "2026-11-28",
+    series: unitIds.map((uid, idx) => ({
+      location: UNIT_CATALOG[uid] ?? HCMC_UNIT,
+      rows: MOCK_FORECAST.today_hourly.map((pt) => ({
+        ...pt,
+        precipitation_mm: Number(((pt.precipitation_mm ?? 0) + idx * 0.4).toFixed(1)),
+        temperature_c: Number(((pt.temperature_c ?? 26) - idx * 1.5).toFixed(1)),
+        us_aqi: (pt.us_aqi ?? 60) + idx * 9,
+      })),
+      summary: {
+        hours_count: 24,
+        total_precip_mm: Number((21.0 + idx * 4.2).toFixed(1)),
+        rain_hours_count: 10,
+        max_hourly_rain_mm: 2.9,
+        max_hourly_rain_label: "14:00",
+        max_pop_pct: 75,
+        min_temp_c: 22.0,
+        max_temp_c: 32.0,
+        avg_aqi: 68.0 + idx * 9,
+        max_aqi: 74 + idx * 9,
+        max_uv: 7.5,
+        max_wind_kmh: 14.0 + idx * 2,
+      },
+    })),
+  };
+}
 
 function makeJsonResponse(payload: unknown): Response {
   return {
@@ -293,6 +385,7 @@ function makeJsonResponse(payload: unknown): Response {
 
 describe("Vietnamese Weather Console v2.0", () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/api/v2/health")) return makeJsonResponse(MOCK_HEALTH);
@@ -305,6 +398,24 @@ describe("Vietnamese Weather Console v2.0", () => {
             results: [BINH_DUONG_LEGACY],
           });
         }
+        const parsedSearch = new URL(url, "http://127.0.0.1");
+        const qMatch = (parsedSearch.searchParams.get("q") ?? "").toLowerCase();
+        if (qMatch.includes("sài gòn") || qMatch.includes("sai gon")) {
+          return makeJsonResponse({
+            mode: "post_merger",
+            query: "Sài Gòn",
+            total: 1,
+            results: [SAI_GON_WARD],
+          });
+        }
+        if (qMatch.includes("hà nội") || qMatch.includes("ha noi")) {
+          return makeJsonResponse({
+            mode: "post_merger",
+            query: "Hà Nội",
+            total: 1,
+            results: [HANOI_UNIT],
+          });
+        }
         return makeJsonResponse({
           mode: "post_merger",
           query: "Thành phố Hồ Chí Minh",
@@ -314,22 +425,42 @@ describe("Vietnamese Weather Console v2.0", () => {
       }
       if (url.includes("/api/v2/map/snapshot")) return makeJsonResponse(MOCK_SNAPSHOT);
       if (url.includes("/api/v2/forecast/")) return makeJsonResponse(MOCK_FORECAST);
-      if (url.includes("/api/v2/observations")) return makeJsonResponse(MOCK_OBS);
+      if (url.includes("/api/v2/observations/hourly")) {
+        const parsed = new URL(url, "http://127.0.0.1");
+        const ids = (parsed.searchParams.get("unit_ids") ?? "29")
+          .split(",")
+          .map((x) => Number(x))
+          .filter(Number.isFinite);
+        return makeJsonResponse(buildDynamicHourlyObsResponse(ids));
+      }
+      if (url.includes("/api/v2/observations")) {
+        const parsed = new URL(url, "http://127.0.0.1");
+        const ids = (parsed.searchParams.get("unit_ids") ?? "29")
+          .split(",")
+          .map((x) => Number(x))
+          .filter(Number.isFinite);
+        return makeJsonResponse(buildDynamicObsResponse(ids));
+      }
       return makeJsonResponse({ type: "Topology", objects: {} });
     });
   });
 
-  it("renders 100% Vietnamese UI without forbidden technical, coordinate, duplicate, or export labels", async () => {
+  it("renders 100% Vietnamese UI without forbidden subtitle, slider, coordinate, duplicate, or export labels", async () => {
     render(<App />);
 
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Thành phố Hồ Chí Minh" })).toBeInTheDocument();
     });
 
+    expect(screen.queryByText(/63 → 34 tỉnh thành/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Phát/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("slider")).not.toBeInTheDocument();
+
     expect(screen.getByText("Diễn biến hôm nay (theo giờ)")).toBeInTheDocument();
     expect(screen.getByText("Dự báo 7 ngày tới")).toBeInTheDocument();
     expect(screen.getByText("Chất lượng không khí hôm nay")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Gió" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Lịch sử thời tiết" })).toBeInTheDocument();
     expect(screen.getByText(/Đông Nam/)).toBeInTheDocument();
     expect(screen.queryByText(/Tọa độ/)).not.toBeInTheDocument();
 
@@ -370,17 +501,24 @@ describe("Vietnamese Weather Console v2.0", () => {
     });
   });
 
-  it("renders Truy vấn dữ liệu & Ghi công & Nguồn dữ liệu tabs cleanly without exports", async () => {
+  it("renders Lịch sử thời tiết (1 primary + KPIs by default) & Ghi công & Nguồn dữ liệu cleanly", async () => {
     render(<App />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Thành phố Hồ Chí Minh" })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Truy vấn dữ liệu" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lịch sử thời tiết" }));
 
     await waitFor(() => {
-      expect(screen.getByText("Bảng tổng hợp giai đoạn")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 1, name: "Lịch sử thời tiết" })).toBeInTheDocument();
+      expect(screen.getByText("Tổng lượng mưa")).toBeInTheDocument();
     });
+
+    expect(
+      screen.getByRole("button", { name: "+ So sánh với địa phương khác (tối đa 3)" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Số ngày có mưa (≥ 1 mm)")).toBeInTheDocument();
+    expect(screen.getByText("AQI trung bình / đỉnh")).toBeInTheDocument();
 
     const buttons = screen.getAllByRole("button");
     for (const btn of buttons) {
@@ -392,5 +530,68 @@ describe("Vietnamese Weather Console v2.0", () => {
       expect(screen.getByText(/thanglequoc\/vietnamese-provinces-database/)).toBeInTheDocument();
     });
     expect(screen.getByText(/nguyenduy1133\/Free-GIS-Data/)).toBeInTheDocument();
+  });
+
+  it("preserves all 3 units [TP.HCM, Phường Sài Gòn, Hà Nội] on comparison & 24h hourly mode", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Thành phố Hồ Chí Minh" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Lịch sử thời tiết" }));
+    await waitFor(() => {
+      expect(screen.getByText("Tổng lượng mưa")).toBeInTheDocument();
+    });
+
+    // Open secondary comparison drawer
+    fireEvent.click(screen.getByRole("button", { name: "+ So sánh với địa phương khác (tối đa 3)" }));
+
+    const compareInput = screen.getByLabelText("Tìm thêm tỉnh/thành phố hoặc phường để so sánh...");
+    fireEvent.change(compareInput, { target: { value: "Sài Gòn" } });
+    await waitFor(() => {
+      expect(screen.getByText("Phường Sài Gòn")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Phường Sài Gòn/ }));
+
+    fireEvent.change(compareInput, { target: { value: "Hà Nội" } });
+    await waitFor(() => {
+      expect(screen.getByText("Thành phố Hà Nội")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Thành phố Hà Nội/ }));
+
+    // Assert all 3 units preserved (TP.HCM was NOT dropped!), input disabled, notice visible
+    await waitFor(() => {
+      expect(
+        screen.getByText("Đã chọn tối đa 3 địa điểm — hãy bỏ bớt 1 địa điểm trước khi thêm mới")
+      ).toBeInTheDocument();
+    });
+    expect(compareInput).toBeDisabled();
+    expect(screen.getByText("Đang chọn 3/3 địa điểm")).toBeInTheDocument();
+    expect(screen.getByLabelText("Xóa Thành phố Hồ Chí Minh")).toBeInTheDocument();
+    expect(screen.getByLabelText("Xóa Phường Sài Gòn")).toBeInTheDocument();
+    expect(screen.getByLabelText("Xóa Thành phố Hà Nội")).toBeInTheDocument();
+
+    // All 4 daily charts must show 3 legend items
+    const dailyLegends = screen.getAllByRole("list");
+    expect(dailyLegends).toHaveLength(4);
+    for (const legend of dailyLegends) {
+      expect(within(legend).getAllByRole("listitem")).toHaveLength(3);
+    }
+
+    // Switch to 24h hourly mode and assert /api/v2/observations/hourly?unit_ids=29,37,2 is called & 4 charts show 3 series
+    fireEvent.click(screen.getByRole("button", { name: "Theo giờ (Hôm nay 24h)" }));
+    await waitFor(() => {
+      expect(screen.getByText("Lượng mưa (mm) & Xác suất mưa (%)")).toBeInTheDocument();
+      const hourlyLegends = screen.getAllByRole("list");
+      expect(hourlyLegends).toHaveLength(4);
+      for (const legend of hourlyLegends) {
+        expect(within(legend).getAllByRole("listitem")).toHaveLength(3);
+      }
+    });
+
+    const fetchCalls = vi.mocked(globalThis.fetch).mock.calls.map((c) => String(c[0]));
+    expect(
+      fetchCalls.some((u) => u.includes("/api/v2/observations/hourly") && u.includes("29%2C37%2C2"))
+    ).toBe(true);
   });
 });
