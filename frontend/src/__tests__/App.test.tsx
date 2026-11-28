@@ -18,10 +18,14 @@ vi.mock("maplibre-gl", () => {
     };
     addControl = vi.fn();
     flyTo = vi.fn();
-    getZoom = vi.fn(() => 4.65);
+    getZoom = vi.fn(() => 4.55);
     getCanvas = vi.fn(() => ({ style: { cursor: "" } }));
     getSource = vi.fn((id: string) => this.sources[id]);
     queryRenderedFeatures = vi.fn(() => []);
+    hasImage = vi.fn(() => true);
+    addImage = vi.fn();
+    project = vi.fn(() => ({ x: 120, y: 120 }));
+    setFeatureState = vi.fn();
     on = vi.fn((event: string, ...args: unknown[]) => {
       const cb = args[args.length - 1] as (...a: unknown[]) => void;
       this.handlers[event] = this.handlers[event] ?? [];
@@ -98,11 +102,21 @@ const MOCK_SNAPSHOT: MapSnapshotResponse = {
   metric_label_vi: "Xác suất mưa",
   unit: "%",
   model: "ecmwf_ifs",
-  date: "2026-11-19",
+  date: "2026-11-28",
+  date_offset: 0,
+  available_dates: [
+    "2026-11-28",
+    "2026-11-29",
+    "2026-11-30",
+    "2026-12-01",
+    "2026-12-02",
+    "2026-12-03",
+    "2026-12-04",
+  ],
   color_stops: [
-    { threshold: 0, color: "#e2e8f0", label_vi: "0%" },
+    { threshold: 0, color: "#f1f5f9", label_vi: "0%" },
     { threshold: 50, color: "#38bdf8", label_vi: "50%" },
-    { threshold: 80, color: "#0369a1", label_vi: "80%+" },
+    { threshold: 90, color: "#1d4ed8", label_vi: "90%+" },
   ],
   provinces: [
     {
@@ -115,6 +129,14 @@ const MOCK_SNAPSHOT: MapSnapshotResponse = {
       value: 75,
       lat: 10.78,
       lon: 106.7,
+      weather_code: 80,
+      pop_prob: 75,
+      precipitation_sum: 12.4,
+      temperature_2m_min: 25.0,
+      temperature_2m_max: 32.5,
+      us_aqi_max: 72,
+      wind_speed_10m_max: 19.5,
+      wind_direction_10m_dominant: 135,
     },
   ],
   wards: [],
@@ -124,7 +146,7 @@ const MOCK_FORECAST: ForecastV2Response = {
   unit: HCMC_UNIT,
   model: "ecmwf_ifs",
   yesterday: {
-    date: "2026-11-18",
+    date: "2026-11-27",
     data_stage: "archive",
     weather_code: 63,
     precipitation_sum: 14.2,
@@ -132,6 +154,21 @@ const MOCK_FORECAST: ForecastV2Response = {
     temperature_2m_max: 31.8,
     pop_prob: null,
   },
+  today_hourly: Array.from({ length: 24 }, (_, hr) => ({
+    hour_of_day: hr,
+    hour_label: `${String(hr).padStart(2, "0")}:00`,
+    date: "2026-11-28",
+    weather_code: hr >= 14 ? 80 : 2,
+    precipitation_probability: hr >= 14 ? 75 : 20,
+    precipitation_mm: hr >= 14 ? 2.1 : 0.0,
+    rain_mm: hr >= 14 ? 2.1 : 0.0,
+    temperature_c: 25 + (hr % 10),
+    relative_humidity_pct: 76,
+    wind_speed_kmh: 12.0,
+    us_aqi: 68,
+    pm2_5: 19.4,
+    uv_index: hr >= 10 && hr <= 15 ? 7.5 : 0.4,
+  })),
   daily_7d: [
     {
       date: "2026-11-19",
@@ -282,16 +319,23 @@ describe("Vietnamese Weather Console v2.0", () => {
     });
   });
 
-  it("renders 100% Vietnamese UI without forbidden technical or export labels", async () => {
+  it("renders 100% Vietnamese UI without forbidden technical, coordinate, duplicate, or export labels", async () => {
     render(<App />);
 
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Thành phố Hồ Chí Minh" })).toBeInTheDocument();
     });
 
+    expect(screen.getByText("Diễn biến hôm nay (theo giờ)")).toBeInTheDocument();
     expect(screen.getByText("Dự báo 7 ngày tới")).toBeInTheDocument();
     expect(screen.getByText("Chất lượng không khí hôm nay")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Gió" })).toBeInTheDocument();
     expect(screen.getByText(/Đông Nam/)).toBeInTheDocument();
+    expect(screen.queryByText(/Tọa độ/)).not.toBeInTheDocument();
+
+    // Verify single model toggle and non-duplicated UV
+    expect(screen.getAllByRole("button", { name: "ECMWF IFS" })).toHaveLength(1);
+    expect(screen.getAllByText("Chỉ số UV")).toHaveLength(1);
 
     const bodyText = document.body.textContent ?? "";
     const forbidden = [
@@ -326,13 +370,13 @@ describe("Vietnamese Weather Console v2.0", () => {
     });
   });
 
-  it("renders Quan trắc lịch sử tab without any download/export button", async () => {
+  it("renders Truy vấn dữ liệu & Ghi công & Nguồn dữ liệu tabs cleanly without exports", async () => {
     render(<App />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Thành phố Hồ Chí Minh" })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Quan trắc lịch sử" }));
+    fireEvent.click(screen.getByRole("button", { name: "Truy vấn dữ liệu" }));
 
     await waitFor(() => {
       expect(screen.getByText("Bảng tổng hợp giai đoạn")).toBeInTheDocument();
@@ -342,5 +386,11 @@ describe("Vietnamese Weather Console v2.0", () => {
     for (const btn of buttons) {
       expect(btn.textContent ?? "").not.toMatch(/export|tải xuống|xuất/i);
     }
+
+    fireEvent.click(screen.getByRole("button", { name: "Ghi công & Nguồn dữ liệu" }));
+    await waitFor(() => {
+      expect(screen.getByText(/thanglequoc\/vietnamese-provinces-database/)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/nguyenduy1133\/Free-GIS-Data/)).toBeInTheDocument();
   });
 });
