@@ -41,11 +41,9 @@ export interface LocationSearchItem {
 export interface LocationSearchResponse {
   mode: SearchMode;
   query: string;
-  total: int_or_number;
+  total: number;
   results: LocationSearchItem[];
 }
-
-type int_or_number = number;
 
 export interface MapMetricValue {
   unit_id: number;
@@ -188,8 +186,10 @@ export interface ObservationPeriodSummary {
   max_daily_rain_date: string | null;
   max_temp_c: number | null;
   min_temp_c: number | null;
+  avg_aqi?: number | null;
   max_aqi: number | null;
   max_uv: number | null;
+  max_wind_kmh?: number | null;
 }
 
 export interface ObservationPointSeries {
@@ -203,4 +203,30 @@ export interface ObservationsV2Response {
   end_date: string;
   metrics: string[];
   series: ObservationPointSeries[];
+}
+
+export interface HourlyObservationSummary {
+  hours_count: number;
+  total_precip_mm: number;
+  rain_hours_count: number;
+  max_hourly_rain_mm: number | null;
+  max_hourly_rain_label: string | null;
+  max_pop_pct: number | null;
+  min_temp_c: number | null;
+  max_temp_c: number | null;
+  avg_aqi: number | null;
+  max_aqi: number | null;
+  max_uv: number | null;
+  max_wind_kmh: number | null;
+}
+
+export interface HourlyObservationPointSeries {
+  location: LocationSearchItem;
+  rows: HourlyPointV2[];
+  summary: HourlyObservationSummary;
+}
+
+export interface HourlyObservationsV2Response {
+  date: string;
+  series: HourlyObservationPointSeries[];
 }

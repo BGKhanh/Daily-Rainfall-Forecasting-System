@@ -2,6 +2,7 @@ import type {
   ForecastModelId,
   ForecastV2Response,
   HealthV2Response,
+  HourlyObservationsV2Response,
   LocationSearchResponse,
   MapOverlayMetric,
   MapSnapshotResponse,
@@ -94,6 +95,18 @@ export function fetchObservationsV2(
       start_date: startDate,
       end_date: endDate,
       metrics: metrics.join(","),
+    }),
+    signal
+  );
+}
+
+export function fetchObservationsHourlyV2(
+  unitIds: number[],
+  signal?: AbortSignal
+): Promise<HourlyObservationsV2Response> {
+  return fetchJson<HourlyObservationsV2Response>(
+    buildUrl("/api/v2/observations/hourly", {
+      unit_ids: unitIds.join(","),
     }),
     signal
   );
