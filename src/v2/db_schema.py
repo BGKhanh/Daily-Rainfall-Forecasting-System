@@ -118,6 +118,32 @@ DDL_V4_STATEMENTS = (
     ) WITHOUT ROWID;
     """,
     """
+    CREATE TABLE IF NOT EXISTS weather_hourly_today (
+        cell_id INTEGER NOT NULL REFERENCES model_grid_cells(cell_id),
+        hour_of_day INTEGER NOT NULL CHECK (hour_of_day BETWEEN 0 AND 23),
+        date_int INTEGER NOT NULL,
+        weather_code INTEGER,
+        precipitation REAL,
+        rain REAL,
+        precipitation_probability INTEGER,
+        temperature_2m REAL,
+        relative_humidity_2m REAL,
+        wind_speed_10m REAL,
+        PRIMARY KEY (cell_id, hour_of_day)
+    ) WITHOUT ROWID;
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS air_quality_hourly_today (
+        cell_id INTEGER NOT NULL REFERENCES model_grid_cells(cell_id),
+        hour_of_day INTEGER NOT NULL CHECK (hour_of_day BETWEEN 0 AND 23),
+        date_int INTEGER NOT NULL,
+        us_aqi INTEGER,
+        pm2_5 REAL,
+        uv_index REAL,
+        PRIMARY KEY (cell_id, hour_of_day)
+    ) WITHOUT ROWID;
+    """,
+    """
     CREATE TABLE IF NOT EXISTS build_checkpoints (
         stage TEXT NOT NULL,
         key TEXT NOT NULL,
@@ -160,7 +186,7 @@ def connect_v2_db(db_path: Union[str, Path], *, read_only: bool = False) -> sqli
 
 
 def init_ddl_v4(conn: sqlite3.Connection) -> None:
-    """Create all 8 DDL v4 domain tables, indexes, and build_checkpoints."""
+    """Create all DDL v4.1 domain tables, indexes, and build_checkpoints."""
     for stmt in DDL_V4_STATEMENTS:
         conn.execute(stmt)
     conn.commit()

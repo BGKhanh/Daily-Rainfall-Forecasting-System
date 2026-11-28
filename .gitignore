@@ -226,6 +226,7 @@ reports/storage_audit/*
 reports/v2_local/*
 !reports/v2_local/SUMMARY_V2_WAVE_A.md
 !reports/v2_local/SUMMARY_V2_WAVE_B.md
+!reports/v2_local/SUMMARY_V2_WAVE_B1.md
 !reports/ui_screenshots/
 reports/ui_screenshots/*
 !reports/ui_screenshots/r12_*.png

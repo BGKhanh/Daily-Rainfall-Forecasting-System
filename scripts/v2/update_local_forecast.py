@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import requests
@@ -174,8 +176,82 @@ def _fetch_ensemble(session: requests.Session, cells: List[Dict[str, Any]]) -> L
     return out_rows
 
 
-def _fetch_aq_forecast(session: requests.Session, cells: List[Dict[str, Any]]) -> List[Tuple[Any, ...]]:
+def _fetch_weather_hourly_today(
+    session: requests.Session,
+    cells: List[Dict[str, Any]],
+) -> Tuple[List[Tuple[Any, ...]], Optional[int]]:
     out_rows: List[Tuple[Any, ...]] = []
+    detected_date_int: Optional[int] = None
+    hourly_vars = "weather_code,precipitation,rain,precipitation_probability,temperature_2m,relative_humidity_2m,wind_speed_10m"
+    for cs in ("land", "sea"):
+        sub = [c for c in cells if c["cell_selection"] == cs]
+        for batch in _chunks(sub, 50):
+            r = session.get(
+                f"{LOCAL_OM}/v1/forecast",
+                params={
+                    "latitude": ",".join(f"{c['grid_lat']:.5f}" for c in batch),
+                    "longitude": ",".join(f"{c['grid_lon']:.5f}" for c in batch),
+                    "models": "ecmwf_ifs",
+                    "cell_selection": cs,
+                    "forecast_days": 1,
+                    "hourly": hourly_vars,
+                    "timezone": "Asia/Ho_Chi_Minh",
+                },
+                timeout=120,
+            )
+            r.raise_for_status()
+            payload = r.json()
+            items = payload if isinstance(payload, list) else [payload]
+            for cell, item in zip(batch, items):
+                h = item.get("hourly") or {}
+                times = h.get("time", [])[:24]
+                if len(times) < 24:
+                    continue
+                d_int = int(times[0][:10].replace("-", ""))
+                if detected_date_int is None:
+                    detected_date_int = d_int
+                cid = int(cell["cell_id"])
+                wcodes = h.get("weather_code") or []
+                precips = h.get("precipitation") or []
+                rains = h.get("rain") or []
+                pops = h.get("precipitation_probability") or []
+                temps = h.get("temperature_2m") or []
+                rhs = h.get("relative_humidity_2m") or []
+                winds = h.get("wind_speed_10m") or []
+                for idx in range(24):
+                    t_str = times[idx]
+                    hr = int(t_str[11:13])
+                    v_wc = wcodes[idx] if idx < len(wcodes) else None
+                    v_pp = pops[idx] if idx < len(pops) else None
+                    v_pr = precips[idx] if idx < len(precips) else None
+                    v_rn = rains[idx] if idx < len(rains) else None
+                    v_tp = temps[idx] if idx < len(temps) else None
+                    v_rh = rhs[idx] if idx < len(rhs) else None
+                    v_wd = winds[idx] if idx < len(winds) else None
+                    out_rows.append(
+                        (
+                            cid,
+                            hr,
+                            d_int,
+                            int(round(float(v_wc))) if v_wc is not None else None,
+                            float(v_pr) if v_pr is not None else None,
+                            float(v_rn) if v_rn is not None else None,
+                            int(round(float(v_pp))) if v_pp is not None else None,
+                            float(v_tp) if v_tp is not None else None,
+                            float(v_rh) if v_rh is not None else None,
+                            float(v_wd) if v_wd is not None else None,
+                        )
+                    )
+    return out_rows, detected_date_int
+
+
+def _fetch_aq_forecast(
+    session: requests.Session,
+    cells: List[Dict[str, Any]],
+    today_date_int: int,
+) -> Tuple[List[Tuple[Any, ...]], List[Tuple[Any, ...]]]:
+    daily_rows: List[Tuple[Any, ...]] = []
+    hourly_today_rows: List[Tuple[Any, ...]] = []
     for batch in _chunks(cells, 35):
         r = session.get(
             f"{LOCAL_OM}/v1/air-quality",
@@ -218,34 +294,56 @@ def _fetch_aq_forecast(session: requests.Session, cells: List[Dict[str, Any]]) -
                 v_p25x = None if np.isnan(pm25_max[idx]) else round(float(pm25_max[idx]), 3)
                 v_p10m = None if np.isnan(pm10_mean[idx]) else round(float(pm10_mean[idx]), 3)
                 v_uvm = None if np.isnan(uv_max[idx]) else round(float(uv_max[idx]), 2)
-                out_rows.append((cid, d_int, v_aqi, v_p25m, v_p25x, v_p10m, v_uvm, "forecast"))
-    return out_rows
+                daily_rows.append((cid, d_int, v_aqi, v_p25m, v_p25x, v_p10m, v_uvm, "forecast"))
+
+            # Reuse today's 24 hourly AQ slice (0 extra HTTP calls)
+            aq_raw = h.get("us_aqi", [])
+            pm_raw = h.get("pm2_5", [])
+            uv_raw = h.get("uv_index", [])
+            for idx, t_str in enumerate(times):
+                if int(t_str[:10].replace("-", "")) != today_date_int:
+                    continue
+                hr = int(t_str[11:13])
+                v_aqi_h = int(round(float(aq_raw[idx]))) if idx < len(aq_raw) and aq_raw[idx] is not None else None
+                v_pm_h = round(float(pm_raw[idx]), 3) if idx < len(pm_raw) and pm_raw[idx] is not None else None
+                v_uv_h = round(float(uv_raw[idx]), 2) if idx < len(uv_raw) and uv_raw[idx] is not None else None
+                hourly_today_rows.append((cid, hr, today_date_int, v_aqi_h, v_pm_h, v_uv_h))
+    return daily_rows, hourly_today_rows
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Update local v2.0 forecasts, ensemble probabilities, and AQ forecast.")
+    parser = argparse.ArgumentParser(description="Update local v2.0 forecasts, ensemble probabilities, AQ, and today hourly.")
     parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH)
     parser.add_argument("--only-ensemble", action="store_true", help="Refresh ensemble/PoP rows only.")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     t0 = time.perf_counter()
-    session = requests.Session()
     conn = connect_v2_db(args.db_path, read_only=False)
     try:
         init_ddl_v4(conn)
         fc_rows: List[Tuple[Any, ...]] = []
         aq_rows: List[Tuple[Any, ...]] = []
-        if not args.only_ensemble:
-            for m in ("ecmwf_ifs", "gfs_seamless"):
-                cells = _load_cells(conn, m)
-                fc_rows.extend(_fetch_forecasts_for_model(session, m, cells))
+        wx_hourly_rows: List[Tuple[Any, ...]] = []
+        aq_hourly_rows: List[Tuple[Any, ...]] = []
 
-        ens_cells = _load_cells(conn, "ecmwf_ifs025")
-        ens_rows = _fetch_ensemble(session, ens_cells)
+        today_date_int = int(datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).strftime("%Y%m%d"))
+        ecmwf_cells = _load_cells(conn, "ecmwf_ifs")
 
-        if not args.only_ensemble:
-            aq_cells = _load_cells(conn, "cams_global")
-            aq_rows = _fetch_aq_forecast(session, aq_cells)
+        with requests.Session() as session:
+            if not args.only_ensemble:
+                for m in ("ecmwf_ifs", "gfs_seamless"):
+                    cells = ecmwf_cells if m == "ecmwf_ifs" else _load_cells(conn, m)
+                    fc_rows.extend(_fetch_forecasts_for_model(session, m, cells))
+                wx_hourly_rows, detected_date_int = _fetch_weather_hourly_today(session, ecmwf_cells)
+                if detected_date_int is not None:
+                    today_date_int = detected_date_int
+
+            ens_cells = _load_cells(conn, "ecmwf_ifs025")
+            ens_rows = _fetch_ensemble(session, ens_cells)
+
+            if not args.only_ensemble:
+                aq_cells = _load_cells(conn, "cams_global")
+                aq_rows, aq_hourly_rows = _fetch_aq_forecast(session, aq_cells, today_date_int)
 
         conn.execute("BEGIN IMMEDIATE;")
         if fc_rows:
@@ -279,9 +377,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 """,
                 aq_rows,
             )
+        if wx_hourly_rows:
+            conn.executemany(
+                """
+                INSERT INTO weather_hourly_today (
+                    cell_id, hour_of_day, date_int, weather_code, precipitation, rain,
+                    precipitation_probability, temperature_2m, relative_humidity_2m, wind_speed_10m
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cell_id, hour_of_day) DO UPDATE SET
+                    date_int = excluded.date_int,
+                    weather_code = excluded.weather_code,
+                    precipitation = excluded.precipitation,
+                    rain = excluded.rain,
+                    precipitation_probability = excluded.precipitation_probability,
+                    temperature_2m = excluded.temperature_2m,
+                    relative_humidity_2m = excluded.relative_humidity_2m,
+                    wind_speed_10m = excluded.wind_speed_10m
+                """,
+                wx_hourly_rows,
+            )
+        if aq_hourly_rows:
+            conn.executemany(
+                """
+                INSERT INTO air_quality_hourly_today (
+                    cell_id, hour_of_day, date_int, us_aqi, pm2_5, uv_index
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cell_id, hour_of_day) DO UPDATE SET
+                    date_int = excluded.date_int,
+                    us_aqi = excluded.us_aqi,
+                    pm2_5 = excluded.pm2_5,
+                    uv_index = excluded.uv_index
+                """,
+                aq_hourly_rows,
+            )
         conn.commit()
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         conn.execute("PRAGMA journal_mode = DELETE;")
+        integrity = str(conn.execute("PRAGMA integrity_check;").fetchone()[0])
     finally:
         conn.close()
 
@@ -289,6 +421,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "forecasts_rows": len(fc_rows),
         "ensemble_rows": len(ens_rows),
         "aq_forecast_upserts": len(aq_rows),
+        "weather_hourly_today_upserts": len(wx_hourly_rows),
+        "air_quality_hourly_today_upserts": len(aq_hourly_rows),
+        "integrity_check": integrity,
         "elapsed_s": round(time.perf_counter() - t0, 2),
     }
     print(json.dumps(res, indent=2), flush=True)
