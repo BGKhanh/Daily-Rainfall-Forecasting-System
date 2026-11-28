@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import { VI } from "../i18n/vi";
 import type { ForecastModelId, ForecastV2Response } from "../types/v2";
 import {
@@ -18,6 +18,33 @@ interface ForecastPanelV2Props {
   error: string | null;
 }
 
+function getCurrentVnHour(): number {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      hour: "numeric",
+      hour12: false,
+    }).formatToParts(new Date());
+    const hrStr = parts.find((p) => p.type === "hour")?.value ?? "12";
+    const parsed = Number(hrStr);
+    if (Number.isFinite(parsed)) {
+      return parsed % 24;
+    }
+  } catch {
+    // Fallback below if Intl timeZone is unavailable
+  }
+  return new Date().getHours();
+}
+
+function aqiDotColor(aqi: number | null | undefined): string {
+  if (aqi === null || aqi === undefined) return "#94a3b8";
+  if (aqi <= 50) return "#22c55e";
+  if (aqi <= 100) return "#eab308";
+  if (aqi <= 150) return "#f97316";
+  if (aqi <= 200) return "#ef4444";
+  return "#9333ea";
+}
+
 export const ForecastPanelV2: React.FC<ForecastPanelV2Props> = ({
   forecast,
   model,
@@ -25,6 +52,25 @@ export const ForecastPanelV2: React.FC<ForecastPanelV2Props> = ({
   loading,
   error,
 }) => {
+  const hourlyStripRef = useRef<HTMLDivElement | null>(null);
+  const currentHourCardRef = useRef<HTMLDivElement | null>(null);
+  const currentVnHour = useMemo(() => getCurrentVnHour(), []);
+
+  useEffect(() => {
+    const strip = hourlyStripRef.current;
+    const card = currentHourCardRef.current;
+    if (strip && card && typeof strip.scrollTo === "function") {
+      const targetLeft = card.offsetLeft - strip.clientWidth / 2 + card.clientWidth / 2;
+      strip.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
+    }
+  }, [forecast?.unit.unit_id, forecast?.today_hourly?.length]);
+
+  const scrollHourly = (dir: -1 | 1) => {
+    const el = hourlyStripRef.current;
+    if (!el || typeof el.scrollBy !== "function") return;
+    el.scrollBy({ left: dir * 280, behavior: "smooth" });
+  };
+
   if (error) {
     return (
       <section className="v2-card v2-forecast-panel">
@@ -47,7 +93,7 @@ export const ForecastPanelV2: React.FC<ForecastPanelV2Props> = ({
     return null;
   }
 
-  const { unit, yesterday, daily_7d, air_quality_today, today_highlights } = forecast;
+  const { unit, yesterday, today_hourly = [], daily_7d, air_quality_today, today_highlights } = forecast;
   const allTemps = daily_7d.flatMap((d) => [d.temperature_2m_min, d.temperature_2m_max]).filter(
     (v): v is number => v !== null && v !== undefined
   );
@@ -57,6 +103,9 @@ export const ForecastPanelV2: React.FC<ForecastPanelV2Props> = ({
 
   const aqiVal = air_quality_today.us_aqi_max ?? 0;
   const aqiPercent = Math.max(0, Math.min(100, (aqiVal / 300) * 100));
+  const hasWindDir =
+    today_highlights.wind_direction_10m_dominant !== null &&
+    today_highlights.wind_direction_10m_dominant !== undefined;
   const windDeg = today_highlights.wind_direction_10m_dominant ?? 0;
 
   return (
@@ -69,13 +118,9 @@ export const ForecastPanelV2: React.FC<ForecastPanelV2Props> = ({
               {unitTypeLabelVi(unit.unit_type)}
             </span>
           </div>
-          <p className="v2-unit-meta">
-            {unit.parent_province_name_vi ? `Thuộc ${unit.parent_province_name_vi} • ` : ""}
-            Tọa độ {unit.lat.toFixed(2)}°B, {unit.lon.toFixed(2)}°Đ
-            {unit.elevation_m !== null && unit.elevation_m !== undefined
-              ? ` • ${VI.forecast.elevationLabel}: ${Math.round(unit.elevation_m)} m`
-              : ""}
-          </p>
+          {unit.parent_province_name_vi && (
+            <p className="v2-unit-meta">Thuộc {unit.parent_province_name_vi}</p>
+          )}
           {unit.legacy_name_vi && (
             <p className="v2-legacy-note">
               Tra cứu từ địa chỉ cũ: <strong>{unit.legacy_name_vi}</strong>{" "}
@@ -126,6 +171,68 @@ export const ForecastPanelV2: React.FC<ForecastPanelV2Props> = ({
               {formatNum(yesterday.temperature_2m_min, 0)}° –{" "}
               {formatNum(yesterday.temperature_2m_max, 0)}°C
             </span>
+          </div>
+        </div>
+      )}
+
+      {today_hourly.length > 0 && (
+        <div className="v2-section-block" aria-label={VI.forecast.todayHourlyTitle}>
+          <div className="v2-block-head">
+            <h3>{VI.forecast.todayHourlyTitle}</h3>
+            <div className="v2-hourly-arrows">
+              <button
+                type="button"
+                className="v2-scroll-arrow"
+                onClick={() => scrollHourly(-1)}
+                aria-label="Cuộn sang trái"
+              >
+                ◀
+              </button>
+              <button
+                type="button"
+                className="v2-scroll-arrow"
+                onClick={() => scrollHourly(1)}
+                aria-label="Cuộn sang phải"
+              >
+                ▶
+              </button>
+            </div>
+          </div>
+
+          <div className="v2-hourly-strip" ref={hourlyStripRef}>
+            {today_hourly.map((pt) => {
+              const isNow = pt.hour_of_day === currentVnHour;
+              const isPast = pt.hour_of_day < currentVnHour;
+              return (
+                <div
+                  key={pt.hour_of_day}
+                  ref={isNow ? currentHourCardRef : undefined}
+                  className={`v2-hour-card ${isNow ? "is-now" : ""} ${isPast ? "is-past" : ""}`}
+                >
+                  <div className="v2-hour-top">
+                    <span className="v2-hour-time">
+                      {String(pt.hour_of_day).padStart(2, "0")}h
+                    </span>
+                    {pt.us_aqi !== null && pt.us_aqi !== undefined && (
+                      <i
+                        className="v2-hour-aqi-dot"
+                        style={{ backgroundColor: aqiDotColor(pt.us_aqi) }}
+                        title={`AQI: ${pt.us_aqi}`}
+                      />
+                    )}
+                  </div>
+                  {isNow && <span className="v2-hour-now-tag">Hiện tại</span>}
+                  <WeatherIconVi code={pt.weather_code} size={20} />
+                  <strong className="v2-hour-temp">{formatNum(pt.temperature_c, 0)}°</strong>
+                  <span className="v2-hour-pop">
+                    {pt.precipitation_probability !== null && pt.precipitation_probability !== undefined
+                      ? `${pt.precipitation_probability}%`
+                      : "--%"}
+                  </span>
+                  <span className="v2-hour-rain">{formatNum(pt.precipitation_mm, 1)} mm</span>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -223,12 +330,6 @@ export const ForecastPanelV2: React.FC<ForecastPanelV2Props> = ({
             <span>PM10 trung bình</span>
             <strong>{formatNum(air_quality_today.pm10_mean, 1)} µg/m³</strong>
           </div>
-          <div>
-            <span>{VI.forecast.uvLabel}</span>
-            <strong>
-              {formatNum(air_quality_today.uv_index_max, 1)} ({air_quality_today.uv_category_vi})
-            </strong>
-          </div>
         </div>
       </div>
 
@@ -257,17 +358,19 @@ export const ForecastPanelV2: React.FC<ForecastPanelV2Props> = ({
               <strong className="v2-hl-value">
                 {formatNum(today_highlights.wind_speed_10m_max, 1)} km/h
               </strong>
-              <span
-                className="v2-wind-arrow"
-                title={`Hướng ${today_highlights.wind_direction_cardinal_vi} (${windDeg}°)`}
-                style={{ transform: `rotate(${(windDeg + 180) % 360}deg)` }}
-                aria-hidden="true"
-              >
-                ↑
-              </span>
+              {hasWindDir && (
+                <span
+                  className="v2-wind-arrow"
+                  title={`Hướng ${today_highlights.wind_direction_cardinal_vi} (${windDeg}°)`}
+                  style={{ transform: `rotate(${(windDeg + 180) % 360}deg)` }}
+                  aria-hidden="true"
+                >
+                  ↑
+                </span>
+              )}
             </div>
             <span className="v2-hl-sub">
-              Hướng {today_highlights.wind_direction_cardinal_vi} ({windDeg}°) •{" "}
+              Hướng {today_highlights.wind_direction_cardinal_vi} ({hasWindDir ? `${windDeg}°` : "--"}) •{" "}
               {VI.forecast.gustLabel}: {formatNum(today_highlights.wind_gusts_10m_max, 1)} km/h
             </span>
           </div>

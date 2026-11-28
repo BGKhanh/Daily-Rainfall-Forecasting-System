@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   fetchForecastV2,
   fetchHealthV2,
@@ -35,6 +35,7 @@ export default function App() {
   const [health, setHealth] = useState<HealthV2Response | null>(null);
   const [model, setModel] = useState<ForecastModelId>("ecmwf_ifs");
   const [metric, setMetric] = useState<MapOverlayMetric>("pop_prob");
+  const [dateOffset, setDateOffset] = useState<number>(0);
 
   const [selectedUnit, setSelectedUnit] = useState<LocationSearchItem | null>(null);
   const [selectedUnitId, setSelectedUnitId] = useState<number | null>(null);
@@ -45,6 +46,7 @@ export default function App() {
 
   const [snapshot, setSnapshot] = useState<MapSnapshotResponse | null>(null);
   const [mapLoading, setMapLoading] = useState<boolean>(false);
+  const snapshotCacheRef = useRef<Map<string, MapSnapshotResponse>>(new Map());
 
   // Bootstrap health & initial default city (TP. Hồ Chí Minh)
   useEffect(() => {
@@ -77,7 +79,12 @@ export default function App() {
         setForecast(res);
         setSelectedUnit((prev) =>
           prev && prev.unit_id === res.unit.unit_id && prev.legacy_name_vi
-            ? { ...res.unit, legacy_name_vi: prev.legacy_name_vi, legacy_level: prev.legacy_level, mapping_note: prev.mapping_note }
+            ? {
+                ...res.unit,
+                legacy_name_vi: prev.legacy_name_vi,
+                legacy_level: prev.legacy_level,
+                mapping_note: prev.mapping_note,
+              }
             : res.unit
         );
       })
@@ -93,7 +100,6 @@ export default function App() {
     return () => ctrl.abort();
   }, [selectedUnitId, model]);
 
-  // Load choropleth map snapshot for current overlay metric, model, and optional active province wards
   const provinceContextId =
     selectedUnit?.unit_type === "ward"
       ? selectedUnit.parent_province_id
@@ -102,16 +108,27 @@ export default function App() {
       : null;
 
   useEffect(() => {
+    const cacheKey = `${metric}|${model}|${provinceContextId ?? "all"}|${dateOffset}`;
+    const cached = snapshotCacheRef.current.get(cacheKey);
+    if (cached) {
+      setSnapshot(cached);
+      setMapLoading(false);
+      return;
+    }
+
     const ctrl = new AbortController();
     setMapLoading(true);
-    fetchMapSnapshotV2(metric, model, provinceContextId, ctrl.signal)
-      .then((res) => setSnapshot(res))
+    fetchMapSnapshotV2(metric, model, provinceContextId, dateOffset, ctrl.signal)
+      .then((res) => {
+        snapshotCacheRef.current.set(cacheKey, res);
+        setSnapshot(res);
+      })
       .catch(() => {})
       .finally(() => {
         if (!ctrl.signal.aborted) setMapLoading(false);
       });
     return () => ctrl.abort();
-  }, [metric, model, provinceContextId]);
+  }, [metric, model, provinceContextId, dateOffset]);
 
   const handleSelectUnitFromSearch = (unit: LocationSearchItem) => {
     setSelectedUnit(unit);
@@ -144,6 +161,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={activeTab === item.id ? "page" : undefined}
                 className={`v2-nav-btn ${activeTab === item.id ? "is-active" : ""}`}
                 onClick={() => setActiveTab(item.id)}
               >
@@ -166,8 +184,8 @@ export default function App() {
                 snapshot={snapshot}
                 metric={metric}
                 onMetricChange={setMetric}
-                model={model}
-                onModelChange={setModel}
+                dateOffset={dateOffset}
+                onDateOffsetChange={setDateOffset}
                 selectedUnit={selectedUnit}
                 onSelectUnitId={handleSelectUnitIdFromMap}
                 loading={mapLoading}

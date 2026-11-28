@@ -5,6 +5,7 @@ import type {
   LocationSearchItem,
   ObservationDayItem,
   ObservationsV2Response,
+  SearchMode,
 } from "../types/v2";
 import { formatFullDateVi, formatNum, formatShortDateVi } from "../utils/wmoVi";
 
@@ -200,6 +201,7 @@ export const ObservationsTabV2: React.FC<ObservationsTabV2Props> = ({
     initialUnit ? [initialUnit] : []
   );
   const [chipQuery, setChipQuery] = useState<string>("");
+  const [searchMode, setSearchMode] = useState<SearchMode>("post_merger");
   const [chipSuggestions, setChipSuggestions] = useState<LocationSearchItem[]>([]);
   const [preset, setPreset] = useState<RangePreset>("30d");
   const [startDate, setStartDate] = useState<string>(() => subtractDays(safeEnd, 29));
@@ -229,7 +231,7 @@ export const ObservationsTabV2: React.FC<ObservationsTabV2Props> = ({
     const ctrl = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const res = await searchLocationsV2(trimmed, "post_merger", 8, ctrl.signal);
+        const res = await searchLocationsV2(trimmed, searchMode, 8, ctrl.signal);
         setChipSuggestions(
           res.results.filter((r) => !selectedChips.some((c) => c.unit_id === r.unit_id))
         );
@@ -241,7 +243,7 @@ export const ObservationsTabV2: React.FC<ObservationsTabV2Props> = ({
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [chipQuery, selectedChips]);
+  }, [chipQuery, searchMode, selectedChips]);
 
   useEffect(() => {
     if (selectedChips.length === 0 || !startDate || !endDate) return;
@@ -363,7 +365,25 @@ export const ObservationsTabV2: React.FC<ObservationsTabV2Props> = ({
 
         <div className="v2-obs-controls">
           <div className="v2-obs-chips-area">
-            <span className="v2-section-kicker">{VI.observations.locationsLabel}</span>
+            <div className="v2-search-top">
+              <span className="v2-section-kicker">{VI.observations.locationsLabel}</span>
+              <div className="v2-mode-switch" role="group" aria-label="Chế độ tìm kiếm so sánh">
+                <button
+                  type="button"
+                  className={`v2-mode-btn ${searchMode === "post_merger" ? "is-active" : ""}`}
+                  onClick={() => setSearchMode("post_merger")}
+                >
+                  {VI.search.modeNew}
+                </button>
+                <button
+                  type="button"
+                  className={`v2-mode-btn ${searchMode === "pre_merger" ? "is-active" : ""}`}
+                  onClick={() => setSearchMode("pre_merger")}
+                >
+                  {VI.search.modeOld}
+                </button>
+              </div>
+            </div>
             <div className="v2-chip-row">
               {selectedChips.map((chip, idx) => (
                 <span
@@ -399,14 +419,18 @@ export const ObservationsTabV2: React.FC<ObservationsTabV2Props> = ({
                   className="v2-search-input"
                   value={chipQuery}
                   onChange={(e) => setChipQuery(e.target.value)}
-                  placeholder={VI.observations.addPlaceholder}
+                  placeholder={
+                    searchMode === "post_merger"
+                      ? VI.observations.addPlaceholder
+                      : VI.search.placeholderOld
+                  }
                   aria-label={VI.observations.addPlaceholder}
                 />
                 {chipSuggestions.length > 0 && (
                   <div className="v2-search-dropdown">
-                    {chipSuggestions.map((item) => (
+                    {chipSuggestions.map((item, idx) => (
                       <button
-                        key={item.unit_id}
+                        key={`${item.unit_id}-${item.legacy_name_vi ?? "cur"}-${idx}`}
                         type="button"
                         className="v2-search-option"
                         onClick={() => {
@@ -420,7 +444,17 @@ export const ObservationsTabV2: React.FC<ObservationsTabV2Props> = ({
                         }}
                       >
                         <div className="v2-search-opt-main">
-                          <span>{item.name_vi}</span>
+                          <span className="v2-search-opt-name">
+                            {item.legacy_name_vi ? (
+                              <>
+                                <strong>{item.legacy_name_vi}</strong>
+                                <span className="v2-arrow-sep"> → </span>
+                                <span>{item.name_vi}</span>
+                              </>
+                            ) : (
+                              item.name_vi
+                            )}
+                          </span>
                           {item.parent_province_name_vi && (
                             <span className="v2-muted-small">{item.parent_province_name_vi}</span>
                           )}

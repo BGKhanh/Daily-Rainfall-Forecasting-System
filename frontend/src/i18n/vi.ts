@@ -3,9 +3,9 @@ export const VI = {
   appSubtitle: "63 → 34 tỉnh thành • Hoàng Sa & Trường Sa • Dữ liệu 2001–2026",
   nav: {
     forecast: "Dự báo",
-    observations: "Quan trắc lịch sử",
+    observations: "Truy vấn dữ liệu",
     limits: "Giới hạn hệ thống",
-    attribution: "Nguồn dữ liệu",
+    attribution: "Ghi công & Nguồn dữ liệu",
   },
   search: {
     label: "Tìm kiếm địa điểm",
@@ -31,6 +31,7 @@ export const VI = {
       precipitation_sum: "Lượng mưa",
       temperature_2m_max: "Nhiệt độ cao nhất",
       us_aqi_max: "Chất lượng không khí (AQI)",
+      wind_speed_10m_max: "Gió",
     },
     wardHint: "Phóng to hoặc chọn tỉnh/thành để xem chi tiết lớp phường/đô thị",
     noValue: "Chưa có số liệu",
@@ -42,6 +43,7 @@ export const VI = {
     yesterday: "Hôm qua",
     stageArchive: "Số liệu lưu trữ",
     stageEstimate: "Ước tính mô hình",
+    todayHourlyTitle: "Diễn biến hôm nay (theo giờ)",
     next7Days: "Dự báo 7 ngày tới",
     rainSpreadPrefix: "Khoảng dao động mưa",
     aqiTitle: "Chất lượng không khí hôm nay",
