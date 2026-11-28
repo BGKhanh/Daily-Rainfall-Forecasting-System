@@ -51,7 +51,7 @@ def _load_cells(conn, model_id: str) -> List[Dict[str, Any]]:
 
 def _fetch_forecasts_for_model(session: requests.Session, model_id: str, cells: List[Dict[str, Any]]) -> List[Tuple[Any, ...]]:
     out_rows: List[Tuple[Any, ...]] = []
-    # gfs_seamless supports uv_index_max, ecmwf_ifs supports 10 weather vars directly; both support WEATHER_11_COLS
+    # Both ecmwf_ifs and gfs_seamless support all 11 daily WEATHER_11_COLS directly
     for cs in ("land", "sea"):
         sub = [c for c in cells if c["cell_selection"] == cs]
         for batch in _chunks(sub, 50):
@@ -108,22 +108,27 @@ def _fetch_ensemble(session: requests.Session, cells: List[Dict[str, Any]]) -> L
             r.raise_for_status()
             payload = r.json()
             items = payload if isinstance(payload, list) else [payload]
+            fallback_batch: List[Dict[str, Any]] = []
             for cell, item in zip(batch, items):
                 hj = item.get("hourly") or {}
                 times = hj.get("time", [])
                 member_keys = [k for k in hj.keys() if k == "precipitation" or k.startswith("precipitation_member")]
                 n_days = len(times) // 24
-                if n_days == 0 or not member_keys:
+                has_valid_member = n_days > 0 and any(
+                    v is not None for k in member_keys for v in hj[k][: n_days * 24]
+                )
+                if not has_valid_member:
+                    fallback_batch.append(cell)
                     continue
                 arr = np.array(
-                    [[0.0 if v is None else float(v) for v in hj[k][: n_days * 24]] for k in member_keys],
+                    [[np.nan if v is None else float(v) for v in hj[k][: n_days * 24]] for k in member_keys],
                     dtype=np.float64,
                 ).reshape(len(member_keys), n_days, 24)
-                daily_sums = arr.sum(axis=2)
+                daily_sums = np.nansum(arr, axis=2)
                 pop = (daily_sums >= 1.0).mean(axis=0)
-                p50 = np.percentile(daily_sums, 50, axis=0)
-                p90 = np.percentile(daily_sums, 90, axis=0)
-                rmax = daily_sums.max(axis=0)
+                p50 = np.nanpercentile(daily_sums, 50, axis=0)
+                p90 = np.nanpercentile(daily_sums, 90, axis=0)
+                rmax = np.nanmax(daily_sums, axis=0)
 
                 cid = int(cell["cell_id"])
                 for idx in range(n_days):
@@ -138,6 +143,34 @@ def _fetch_ensemble(session: requests.Session, cells: List[Dict[str, Any]]) -> L
                             round(float(rmax[idx]), 3),
                         )
                     )
+
+            if fallback_batch:
+                fr = session.get(
+                    f"{LOCAL_OM}/v1/forecast",
+                    params={
+                        "latitude": ",".join(f"{c['grid_lat']:.5f}" for c in fallback_batch),
+                        "longitude": ",".join(f"{c['grid_lon']:.5f}" for c in fallback_batch),
+                        "models": "ecmwf_ifs",
+                        "cell_selection": cs,
+                        "past_days": 1,
+                        "forecast_days": 7,
+                        "daily": "precipitation_probability_max",
+                        "timezone": "Asia/Ho_Chi_Minh",
+                    },
+                    timeout=120,
+                )
+                fr.raise_for_status()
+                fpayload = fr.json()
+                fitems = fpayload if isinstance(fpayload, list) else [fpayload]
+                for cell, fitem in zip(fallback_batch, fitems):
+                    fd = fitem.get("daily") or {}
+                    ftimes = fd.get("time", [])
+                    fpops = fd.get("precipitation_probability_max", [])
+                    cid = int(cell["cell_id"])
+                    for t_str, pval in zip(ftimes, fpops):
+                        d_int = int(t_str.replace("-", ""))
+                        pop_frac = round(float(pval) / 100.0, 4) if pval is not None else None
+                        out_rows.append((cid, d_int, pop_frac, None, None, None))
     return out_rows
 
 
@@ -192,6 +225,7 @@ def _fetch_aq_forecast(session: requests.Session, cells: List[Dict[str, Any]]) -
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Update local v2.0 forecasts, ensemble probabilities, and AQ forecast.")
     parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH)
+    parser.add_argument("--only-ensemble", action="store_true", help="Refresh ensemble/PoP rows only.")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     t0 = time.perf_counter()
@@ -200,45 +234,51 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         init_ddl_v4(conn)
         fc_rows: List[Tuple[Any, ...]] = []
-        for m in ("ecmwf_ifs", "gfs_seamless"):
-            cells = _load_cells(conn, m)
-            fc_rows.extend(_fetch_forecasts_for_model(session, m, cells))
+        aq_rows: List[Tuple[Any, ...]] = []
+        if not args.only_ensemble:
+            for m in ("ecmwf_ifs", "gfs_seamless"):
+                cells = _load_cells(conn, m)
+                fc_rows.extend(_fetch_forecasts_for_model(session, m, cells))
 
         ens_cells = _load_cells(conn, "ecmwf_ifs025")
         ens_rows = _fetch_ensemble(session, ens_cells)
 
-        aq_cells = _load_cells(conn, "cams_global")
-        aq_rows = _fetch_aq_forecast(session, aq_cells)
+        if not args.only_ensemble:
+            aq_cells = _load_cells(conn, "cams_global")
+            aq_rows = _fetch_aq_forecast(session, aq_cells)
 
         conn.execute("BEGIN IMMEDIATE;")
-        conn.execute("DELETE FROM forecasts_daily_latest;")
-        conn.executemany(
-            "INSERT INTO forecasts_daily_latest "
-            f"(model_id, cell_id, date_int, {', '.join(WEATHER_11_COLS)}) "
-            f"VALUES (?, ?, ?, {', '.join(['?'] * len(WEATHER_11_COLS))})",
-            fc_rows,
-        )
-        conn.execute("DELETE FROM ensemble_daily_latest;")
-        conn.executemany(
-            "INSERT INTO ensemble_daily_latest (cell_id, date_int, pop_prob, rain_p50, rain_p90, rain_max) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            ens_rows,
-        )
-        conn.executemany(
-            """
-            INSERT INTO air_quality_daily (
-                cell_id, date_int, us_aqi_max, pm2_5_mean, pm2_5_max, pm10_mean, uv_index_max, source_stage
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(cell_id, date_int) DO UPDATE SET
-                us_aqi_max = excluded.us_aqi_max,
-                pm2_5_mean = excluded.pm2_5_mean,
-                pm2_5_max = excluded.pm2_5_max,
-                pm10_mean = excluded.pm10_mean,
-                uv_index_max = excluded.uv_index_max,
-                source_stage = excluded.source_stage
-            """,
-            aq_rows,
-        )
+        if fc_rows:
+            conn.execute("DELETE FROM forecasts_daily_latest;")
+            conn.executemany(
+                "INSERT INTO forecasts_daily_latest "
+                f"(model_id, cell_id, date_int, {', '.join(WEATHER_11_COLS)}) "
+                f"VALUES (?, ?, ?, {', '.join(['?'] * len(WEATHER_11_COLS))})",
+                fc_rows,
+            )
+        if ens_rows:
+            conn.execute("DELETE FROM ensemble_daily_latest;")
+            conn.executemany(
+                "INSERT INTO ensemble_daily_latest (cell_id, date_int, pop_prob, rain_p50, rain_p90, rain_max) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ens_rows,
+            )
+        if aq_rows:
+            conn.executemany(
+                """
+                INSERT INTO air_quality_daily (
+                    cell_id, date_int, us_aqi_max, pm2_5_mean, pm2_5_max, pm10_mean, uv_index_max, source_stage
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cell_id, date_int) DO UPDATE SET
+                    us_aqi_max = excluded.us_aqi_max,
+                    pm2_5_mean = excluded.pm2_5_mean,
+                    pm2_5_max = excluded.pm2_5_max,
+                    pm10_mean = excluded.pm10_mean,
+                    uv_index_max = excluded.uv_index_max,
+                    source_stage = excluded.source_stage
+                """,
+                aq_rows,
+            )
         conn.commit()
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         conn.execute("PRAGMA journal_mode = DELETE;")
