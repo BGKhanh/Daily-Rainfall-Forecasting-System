@@ -40,6 +40,15 @@ OUT_V2_BUILD = REPO_ROOT / "scratch" / "v2_build"
 
 HOANG_SA_COORDS = (16.5333, 111.6000)
 TRUONG_SA_COORDS = (8.6439, 111.9197)
+CENTRAL_CITY_CODES = {"01", "31", "46", "48", "79", "92"}
+
+
+def normalize_province_name_vi(code: str, raw_name: str) -> str:
+    """Ensure only the 6 central-government municipalities carry the 'Thành phố ' prefix."""
+    cleaned = str(raw_name).strip()
+    if str(code).zfill(2) not in CENTRAL_CITY_CODES and cleaned.startswith("Thành phố "):
+        return "Tỉnh " + cleaned[len("Thành phố ") :]
+    return cleaned
 
 NEIGHBOR_VI_NAMES = {
     "CHN": "Trung Quốc",
@@ -417,7 +426,7 @@ def main() -> None:
             geom = _extract_geom(obj)
             pt = geom.representative_point()
             prov_geoms[uid] = geom
-            name_vi = str(prov["FullName"])
+            name_vi = normalize_province_name_vi(code, str(prov["FullName"]))
             admin_units.append(
                 {
                     "unit_id": uid,
@@ -492,7 +501,7 @@ def main() -> None:
             p_code = str(prov["Code"]).zfill(2)
             for w in prov.get("Wards", []):
                 if "phường" in str(w.get("AdministrativeUnitShortName", "")).lower():
-                    urban_wards.append((p_code, str(prov["FullName"]), w))
+                    urban_wards.append((p_code, normalize_province_name_vi(p_code, str(prov["FullName"])), w))
 
         urban_wards.sort(key=lambda item: (item[0], str(item[2]["Code"]).zfill(5)))
         assert len(urban_wards) == 709, f"Expected 709 urban wards, found {len(urban_wards)}"
