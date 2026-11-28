@@ -222,6 +222,10 @@ reports/storage_audit/*
 !reports/storage_audit/SUMMARY_ROUND15.md
 !reports/storage_audit/immutable_ledger_migration_proof_v35.json
 !reports/storage_audit/db_storage_footprint_audit_r13_closeout.json
+!reports/v2_local/
+reports/v2_local/*
+!reports/v2_local/SUMMARY_V2_WAVE_A.md
+!reports/v2_local/SUMMARY_V2_WAVE_B.md
 !reports/ui_screenshots/
 reports/ui_screenshots/*
 !reports/ui_screenshots/r12_*.png
@@ -247,6 +251,8 @@ tests/*
 !tests/serving/**
 !tests/storage/
 !tests/storage/**
+!tests/v2/
+!tests/v2/**
 !tests/test_pc_solar_imputation_contract.py
 scripts/*
 !scripts/audit/
@@ -261,6 +267,8 @@ scripts/data/*
 !scripts/data/audit_province_areas_65.py
 !scripts/mlops/
 !scripts/mlops/**
+!scripts/v2/
+!scripts/v2/**
 **/__pycache__/
 scratch/**
 tasks/**
@@ -277,6 +285,7 @@ mlruns/**
 *.sqlite3
 *.sqlite-*
 data/vintage/**
+data/v2_local/**
 archive/
 frontend/node_modules/
 frontend/dist/
