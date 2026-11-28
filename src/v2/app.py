@@ -13,11 +13,23 @@ from fastapi.responses import JSONResponse
 from src.v2.schemas import (
     ForecastV2Response,
     HealthV2Response,
+    HourlyObservationsV2Response,
     LocationSearchResponse,
     MapSnapshotResponse,
     ObservationsV2Response,
 )
 from src.v2.store import V2WeatherStore
+
+
+def _parse_unit_ids(unit_ids: str) -> list[int]:
+    """Parse and validate 1 to 3 comma-separated integer unit IDs."""
+    try:
+        parsed_ids = [int(x.strip()) for x in unit_ids.split(",") if x.strip()]
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Danh sách unit_ids phải là số nguyên.")
+    if not (1 <= len(parsed_ids) <= 3):
+        raise HTTPException(status_code=422, detail="Chỉ cho phép truy vấn đồng thời 1 đến 3 địa điểm.")
+    return parsed_ids
 
 
 def create_v2_app(db_path: Optional[Path] = None) -> FastAPI:
@@ -104,12 +116,7 @@ def create_v2_app(db_path: Optional[Path] = None) -> FastAPI:
         end_date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
         metrics: str = Query(default="rain,temp,humidity,wind,aq,uv", max_length=120),
     ) -> ObservationsV2Response:
-        try:
-            parsed_ids = [int(x.strip()) for x in unit_ids.split(",") if x.strip()]
-        except ValueError:
-            raise HTTPException(status_code=422, detail="Danh sách unit_ids phải là số nguyên.")
-        if not (1 <= len(parsed_ids) <= 3):
-            raise HTTPException(status_code=422, detail="Chỉ cho phép truy vấn đồng thời 1 đến 3 địa điểm.")
+        parsed_ids = _parse_unit_ids(unit_ids)
         allowed_metrics = {"rain", "temp", "humidity", "wind", "aq", "uv"}
         raw_metrics = [m.strip() for m in metrics.split(",") if m.strip()]
         invalid_metrics = [m for m in raw_metrics if m not in allowed_metrics]
@@ -123,6 +130,18 @@ def create_v2_app(db_path: Optional[Path] = None) -> FastAPI:
                 end_date=end_date,
                 metrics=metric_list,
             )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+
+    @router.get("/observations/hourly", response_model=HourlyObservationsV2Response)
+    def observations_hourly(
+        unit_ids: str = Query(..., max_length=60, description="Danh sách 1–3 unit_id cách nhau bởi dấu phẩy."),
+    ) -> HourlyObservationsV2Response:
+        parsed_ids = _parse_unit_ids(unit_ids)
+        try:
+            return store.get_observations_hourly(unit_ids=parsed_ids)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
         except ValueError as exc:

@@ -148,21 +148,38 @@ def test_v2_api_endpoints_end_to_end(v2_fixture_db: Path) -> None:
                 assert fj["air_quality_today"]["aqi_category_vi"] == "Trung bình"
                 assert fj["today_highlights"]["wind_direction_cardinal_vi"] == "Đông Nam"
 
-        # 5. Observations 1..3 units & reject > 3
+        # 5. Observations (daily & 24h hourly) 1..3 units keyed by unit_id (including shared cell_id) & reject > 3
         today_vn = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date()
         from datetime import timedelta
 
         s_d = (today_vn - timedelta(days=10)).strftime("%Y-%m-%d")
         e_d = today_vn.strftime("%Y-%m-%d")
-        ro = client.get("/api/v2/observations", params={"unit_ids": "1,2,3", "start_date": s_d, "end_date": e_d})
+        ro = client.get("/api/v2/observations", params={"unit_ids": "1,37,2", "start_date": s_d, "end_date": e_d})
         assert ro.status_code == 200
         oj = ro.json()
         assert len(oj["series"]) == 3
+        assert [s["location"]["unit_id"] for s in oj["series"]] == [1, 37, 2]
+        assert oj["series"][0]["summary"]["avg_aqi"] == 68.0
+        assert oj["series"][0]["summary"]["max_wind_kmh"] == 16.0
         stages = {row["data_stage"] for row in oj["series"][0]["rows"] if row["data_stage"]}
         assert stages == {"archive", "nwp_estimate"}
 
-        ro_bad = client.get("/api/v2/observations", params={"unit_ids": "1,2,3,35", "start_date": s_d, "end_date": e_d})
-        assert ro_bad.status_code == 422
+        rh_obs = client.get("/api/v2/observations/hourly", params={"unit_ids": "1,37,2"})
+        assert rh_obs.status_code == 200
+        ho = rh_obs.json()
+        assert len(ho["series"]) == 3
+        assert [s["location"]["unit_id"] for s in ho["series"]] == [1, 37, 2]
+        for s in ho["series"]:
+            assert len(s["rows"]) == 24
+            assert [r["hour_label"] for r in s["rows"]] == [f"{h:02d}:00" for h in range(24)]
+            assert s["summary"]["hours_count"] == 24
+            assert s["summary"]["avg_aqi"] is not None
+            assert s["summary"]["max_aqi"] is not None
+
+        assert client.get("/api/v2/observations", params={"unit_ids": "1,2,3,35", "start_date": s_d, "end_date": e_d}).status_code == 422
+        assert client.get("/api/v2/observations/hourly", params={"unit_ids": "1,2,3,35"}).status_code == 422
+        assert client.get("/api/v2/observations/hourly", params={"unit_ids": "1,abc"}).status_code == 422
+        assert client.get("/api/v2/observations/hourly", params={"unit_ids": "999999"}).status_code == 404
 
 
 def test_v2_has_zero_ml_or_v1_serving_imports() -> None:
@@ -224,3 +241,35 @@ def test_real_v2_local_db_smoke_if_built() -> None:
         assert mwj["date_offset"] == 3
         assert len(mwj["available_dates"]) == 7
         assert mwj["provinces"][0]["wind_direction_10m_dominant"] is not None
+
+        # Verify only 6 central municipalities start with "Thành phố " & Binh Duong pre_merger notes use "Tỉnh"
+        tp_provs = [p for p in mwj["provinces"] if p["name_vi"].startswith("Thành phố ")]
+        assert {p["code"] for p in tp_provs} == {"01", "31", "46", "48", "79", "92"}
+        bd = client.get("/api/v2/locations/search", params={"q": "Bình Dương", "mode": "pre_merger", "limit": 50}).json()
+        for item in bd["results"]:
+            note = item.get("mapping_note") or ""
+            assert "Thành phố Bắc Ninh" not in note
+            assert "Thành phố Quảng Ninh" not in note
+
+        # Verify 3-location comparison preserving shared cell_id (TP.HCM + Phường Sài Gòn + Hà Nội)
+        hcmc_uid = client.get("/api/v2/locations/search", params={"q": "ho chi minh"}).json()["results"][0]["unit_id"]
+        sg_uid = client.get("/api/v2/locations/search", params={"q": "phuong sai gon"}).json()["results"][0]["unit_id"]
+        hn_uid = client.get("/api/v2/locations/search", params={"q": "ha noi"}).json()["results"][0]["unit_id"]
+        ids_csv = f"{hcmc_uid},{sg_uid},{hn_uid}"
+
+        r_daily3 = client.get(
+            "/api/v2/observations",
+            params={"unit_ids": ids_csv, "start_date": "2026-11-01", "end_date": "2026-11-18"},
+        )
+        assert r_daily3.status_code == 200
+        d3 = r_daily3.json()
+        assert [s["location"]["unit_id"] for s in d3["series"]] == [hcmc_uid, sg_uid, hn_uid]
+        assert d3["series"][0]["summary"]["avg_aqi"] is not None
+
+        r_hourly3 = client.get("/api/v2/observations/hourly", params={"unit_ids": ids_csv})
+        assert r_hourly3.status_code == 200
+        h3 = r_hourly3.json()
+        assert [s["location"]["unit_id"] for s in h3["series"]] == [hcmc_uid, sg_uid, hn_uid]
+        for s in h3["series"]:
+            assert len(s["rows"]) == 24
+            assert s["summary"]["avg_aqi"] is not None

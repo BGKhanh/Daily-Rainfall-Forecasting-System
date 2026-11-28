@@ -191,8 +191,10 @@ class ObservationPeriodSummary(BaseModel):
     max_daily_rain_date: Optional[str] = None
     max_temp_c: Optional[float] = None
     min_temp_c: Optional[float] = None
+    avg_aqi: Optional[float] = None
     max_aqi: Optional[int] = None
     max_uv: Optional[float] = None
+    max_wind_kmh: Optional[float] = None
 
 
 class ObservationPointSeries(BaseModel):
@@ -206,3 +208,29 @@ class ObservationsV2Response(BaseModel):
     end_date: str
     metrics: List[str]
     series: List[ObservationPointSeries]
+
+
+class HourlyObservationSummary(BaseModel):
+    hours_count: int
+    total_precip_mm: float
+    rain_hours_count: int
+    max_hourly_rain_mm: Optional[float] = None
+    max_hourly_rain_label: Optional[str] = None
+    max_pop_pct: Optional[int] = None
+    min_temp_c: Optional[float] = None
+    max_temp_c: Optional[float] = None
+    avg_aqi: Optional[float] = None
+    max_aqi: Optional[int] = None
+    max_uv: Optional[float] = None
+    max_wind_kmh: Optional[float] = None
+
+
+class HourlyObservationPointSeries(BaseModel):
+    location: LocationSearchItem
+    rows: List[HourlyPointV2]
+    summary: HourlyObservationSummary
+
+
+class HourlyObservationsV2Response(BaseModel):
+    date: str
+    series: List[HourlyObservationPointSeries]

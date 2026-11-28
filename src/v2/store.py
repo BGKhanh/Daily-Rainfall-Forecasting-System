@@ -16,6 +16,9 @@ from src.v2.schemas import (
     ForecastDayItem,
     ForecastV2Response,
     HealthV2Response,
+    HourlyObservationPointSeries,
+    HourlyObservationSummary,
+    HourlyObservationsV2Response,
     HourlyPointV2,
     LocationSearchItem,
     LocationSearchResponse,
@@ -649,7 +652,31 @@ class V2WeatherStore:
             precipitation_hours=t_row["precipitation_hours"] if t_row else None,
         )
 
-        # Today 24-hour breakdown (weather_hourly_today + air_quality_hourly_today)
+        today_hourly = self._load_today_hourly_points(
+            conn,
+            ecmwf_cid=ecmwf_cid,
+            aq_cid=aq_cid,
+            fallback_iso=today_dt.strftime("%Y-%m-%d"),
+        )
+
+        return ForecastV2Response(
+            unit=unit_info,
+            model=model,  # type: ignore[arg-type]
+            yesterday=yesterday,
+            today_hourly=today_hourly,
+            daily_7d=daily_7d,
+            air_quality_today=air_quality_today,
+            today_highlights=today_highlights,
+        )
+
+    def _load_today_hourly_points(
+        self,
+        conn: sqlite3.Connection,
+        ecmwf_cid: Optional[int],
+        aq_cid: Optional[int],
+        fallback_iso: str,
+    ) -> List[HourlyPointV2]:
+        """Load 24 today hourly points combining ecmwf_ifs weather and cams_global AQI/UV."""
         wx_hr_map: Dict[int, sqlite3.Row] = {}
         if ecmwf_cid is not None:
             for hrow in conn.execute(
@@ -667,56 +694,88 @@ class V2WeatherStore:
                 aq_hr_map[int(arow["hour_of_day"])] = arow
 
         today_hourly: List[HourlyPointV2] = []
-        if wx_hr_map or aq_hr_map:
-            sample_hr = next(iter(wx_hr_map.values()), next(iter(aq_hr_map.values()), None))
-            hourly_iso = (
-                _int_to_iso(int(sample_hr["date_int"]))
-                if sample_hr is not None and sample_hr["date_int"]
-                else today_dt.strftime("%Y-%m-%d")
-            )
-            for hr in range(24):
-                wxh = wx_hr_map.get(hr)
-                aqh = aq_hr_map.get(hr)
-                row_date = _int_to_iso(int(wxh["date_int"])) if wxh and wxh["date_int"] else (hourly_iso or "")
-                today_hourly.append(
-                    HourlyPointV2(
-                        hour_of_day=hr,
-                        hour_label=f"{hr:02d}:00",
-                        date=row_date,
-                        weather_code=int(wxh["weather_code"]) if wxh and wxh["weather_code"] is not None else None,
-                        precipitation_probability=(
-                            int(wxh["precipitation_probability"])
-                            if wxh and wxh["precipitation_probability"] is not None
-                            else None
-                        ),
-                        precipitation_mm=(
-                            float(wxh["precipitation"]) if wxh and wxh["precipitation"] is not None else None
-                        ),
-                        rain_mm=float(wxh["rain"]) if wxh and wxh["rain"] is not None else None,
-                        temperature_c=float(wxh["temperature_2m"]) if wxh and wxh["temperature_2m"] is not None else None,
-                        relative_humidity_pct=(
-                            float(wxh["relative_humidity_2m"])
-                            if wxh and wxh["relative_humidity_2m"] is not None
-                            else None
-                        ),
-                        wind_speed_kmh=(
-                            float(wxh["wind_speed_10m"]) if wxh and wxh["wind_speed_10m"] is not None else None
-                        ),
-                        us_aqi=int(aqh["us_aqi"]) if aqh and aqh["us_aqi"] is not None else None,
-                        pm2_5=float(aqh["pm2_5"]) if aqh and aqh["pm2_5"] is not None else None,
-                        uv_index=float(aqh["uv_index"]) if aqh and aqh["uv_index"] is not None else None,
-                    )
-                )
+        if not wx_hr_map and not aq_hr_map:
+            return today_hourly
 
-        return ForecastV2Response(
-            unit=unit_info,
-            model=model,  # type: ignore[arg-type]
-            yesterday=yesterday,
-            today_hourly=today_hourly,
-            daily_7d=daily_7d,
-            air_quality_today=air_quality_today,
-            today_highlights=today_highlights,
+        sample_hr = next(iter(wx_hr_map.values()), next(iter(aq_hr_map.values()), None))
+        hourly_iso = (
+            _int_to_iso(int(sample_hr["date_int"]))
+            if sample_hr is not None and sample_hr["date_int"]
+            else fallback_iso
         )
+        for hr in range(24):
+            wxh = wx_hr_map.get(hr)
+            aqh = aq_hr_map.get(hr)
+            row_date = _int_to_iso(int(wxh["date_int"])) if wxh and wxh["date_int"] else (hourly_iso or "")
+            today_hourly.append(
+                HourlyPointV2(
+                    hour_of_day=hr,
+                    hour_label=f"{hr:02d}:00",
+                    date=row_date,
+                    weather_code=int(wxh["weather_code"]) if wxh and wxh["weather_code"] is not None else None,
+                    precipitation_probability=(
+                        int(wxh["precipitation_probability"])
+                        if wxh and wxh["precipitation_probability"] is not None
+                        else None
+                    ),
+                    precipitation_mm=(
+                        float(wxh["precipitation"]) if wxh and wxh["precipitation"] is not None else None
+                    ),
+                    rain_mm=float(wxh["rain"]) if wxh and wxh["rain"] is not None else None,
+                    temperature_c=float(wxh["temperature_2m"]) if wxh and wxh["temperature_2m"] is not None else None,
+                    relative_humidity_pct=(
+                        float(wxh["relative_humidity_2m"])
+                        if wxh and wxh["relative_humidity_2m"] is not None
+                        else None
+                    ),
+                    wind_speed_kmh=(
+                        float(wxh["wind_speed_10m"]) if wxh and wxh["wind_speed_10m"] is not None else None
+                    ),
+                    us_aqi=int(aqh["us_aqi"]) if aqh and aqh["us_aqi"] is not None else None,
+                    pm2_5=float(aqh["pm2_5"]) if aqh and aqh["pm2_5"] is not None else None,
+                    uv_index=float(aqh["uv_index"]) if aqh and aqh["uv_index"] is not None else None,
+                )
+            )
+        return today_hourly
+
+    @staticmethod
+    def _dedupe_unit_ids(unit_ids: Sequence[int]) -> List[int]:
+        """Deduplicate identical unit_ids while preserving caller order (1..3 units)."""
+        deduped: List[int] = []
+        seen: set[int] = set()
+        for raw_uid in unit_ids:
+            uid = int(raw_uid)
+            if uid not in seen:
+                seen.add(uid)
+                deduped.append(uid)
+        if not (1 <= len(deduped) <= 3):
+            raise ValueError("Chỉ hỗ trợ truy vấn đồng thời từ 1 đến 3 địa điểm.")
+        return deduped
+
+    def _get_unit_grid_cells(
+        self, conn: sqlite3.Connection, unit_id: int
+    ) -> tuple[LocationSearchItem, Dict[str, int]]:
+        """Resolve unit metadata and model->cell_id mapping strictly keyed by unit_id."""
+        u_row = conn.execute(
+            """
+            SELECT a.*, p.name_vi AS parent_province_name_vi
+            FROM admin_units a
+            LEFT JOIN admin_units p ON a.parent_province_id = p.unit_id
+            WHERE a.unit_id = ? AND a.is_active = 1
+            """,
+            (int(unit_id),),
+        ).fetchone()
+        if u_row is None:
+            raise KeyError(f"Unknown unit_id={unit_id}")
+        unit_info = self._unit_by_row(u_row)
+        cell_map = {
+            str(r["model_id"]): int(r["cell_id"])
+            for r in conn.execute(
+                "SELECT model_id, cell_id FROM unit_grid_map WHERE unit_id = ?",
+                (int(unit_id),),
+            ).fetchall()
+        }
+        return unit_info, cell_map
 
     def get_observations(
         self,
@@ -726,8 +785,7 @@ class V2WeatherStore:
         end_date: str,
         metrics: Sequence[str],
     ) -> ObservationsV2Response:
-        if not (1 <= len(unit_ids) <= 3):
-            raise ValueError("Chỉ hỗ trợ truy vấn đồng thời từ 1 đến 3 địa điểm.")
+        deduped_ids = self._dedupe_unit_ids(unit_ids)
         s_int = _iso_to_int(start_date)
         e_int = _iso_to_int(end_date)
         if s_int > e_int:
@@ -735,59 +793,38 @@ class V2WeatherStore:
 
         conn = self._conn()
         series_list: List[ObservationPointSeries] = []
-        for uid in unit_ids:
-            u_row = conn.execute(
-                """
-                SELECT a.*, p.name_vi AS parent_province_name_vi
-                FROM admin_units a
-                LEFT JOIN admin_units p ON a.parent_province_id = p.unit_id
-                WHERE a.unit_id = ? AND a.is_active = 1
-                """,
-                (int(uid),),
-            ).fetchone()
-            if u_row is None:
-                raise KeyError(f"Unknown unit_id={uid}")
-            unit_info = self._unit_by_row(u_row)
-
-            era5_row = conn.execute(
-                "SELECT cell_id FROM unit_grid_map WHERE unit_id = ? AND model_id = 'era5_seamless'",
-                (int(uid),),
-            ).fetchone()
-            ecmwf_row = conn.execute(
-                "SELECT cell_id FROM unit_grid_map WHERE unit_id = ? AND model_id = 'ecmwf_ifs'",
-                (int(uid),),
-            ).fetchone()
-            aq_row = conn.execute(
-                "SELECT cell_id FROM unit_grid_map WHERE unit_id = ? AND model_id = 'cams_global'",
-                (int(uid),),
-            ).fetchone()
+        today_int = int(datetime.now(VN_TZ).strftime("%Y%m%d"))
+        for uid in deduped_ids:
+            unit_info, cell_map = self._get_unit_grid_cells(conn, uid)
+            era5_cid = cell_map.get("era5_seamless")
+            ecmwf_cid = cell_map.get("ecmwf_ifs")
+            aq_cid = cell_map.get("cams_global")
 
             by_date: Dict[int, Dict[str, Any]] = {}
-            if era5_row is not None:
+            if era5_cid is not None:
                 for hr in conn.execute(
                     "SELECT * FROM weather_daily_history WHERE cell_id = ? AND date_int BETWEEN ? AND ?",
-                    (int(era5_row["cell_id"]), s_int, e_int),
+                    (era5_cid, s_int, e_int),
                 ).fetchall():
                     d_i = int(hr["date_int"])
                     by_date[d_i] = {**dict(hr), "data_stage": "archive"}
 
             # Fill recent unsettled days using forecasts_daily_latest (ecmwf_ifs) up to today
-            today_int = int(datetime.now(VN_TZ).strftime("%Y%m%d"))
             nwp_end = min(e_int, today_int)
-            if ecmwf_row is not None and s_int <= nwp_end:
+            if ecmwf_cid is not None and s_int <= nwp_end:
                 for fr in conn.execute(
                     "SELECT * FROM forecasts_daily_latest WHERE model_id = 'ecmwf_ifs' AND cell_id = ? AND date_int BETWEEN ? AND ?",
-                    (int(ecmwf_row["cell_id"]), s_int, nwp_end),
+                    (ecmwf_cid, s_int, nwp_end),
                 ).fetchall():
                     d_i = int(fr["date_int"])
                     if d_i not in by_date:
                         by_date[d_i] = {**dict(fr), "data_stage": "nwp_estimate"}
 
             aq_by_date: Dict[int, sqlite3.Row] = {}
-            if aq_row is not None:
+            if aq_cid is not None:
                 for ar in conn.execute(
                     "SELECT * FROM air_quality_daily WHERE cell_id = ? AND date_int BETWEEN ? AND ?",
-                    (int(aq_row["cell_id"]), s_int, e_int),
+                    (aq_cid, s_int, e_int),
                 ).fetchall():
                     aq_by_date[int(ar["date_int"])] = ar
 
@@ -799,8 +836,10 @@ class V2WeatherStore:
             max_rain_date = None
             max_temp = None
             min_temp = None
+            aqi_vals: List[int] = []
             max_aqi = None
             max_uv = None
+            max_wind = None
 
             for d_i in all_dates:
                 w = by_date.get(d_i, {})
@@ -825,8 +864,14 @@ class V2WeatherStore:
                     tnf = float(tmin)
                     min_temp = tnf if min_temp is None else min(min_temp, tnf)
 
+                wind_v = w.get("wind_speed_10m_max")
+                if wind_v is not None:
+                    wf = float(wind_v)
+                    max_wind = wf if max_wind is None else max(max_wind, wf)
+
                 aqi_v = int(aq["us_aqi_max"]) if aq and aq["us_aqi_max"] is not None else None
                 if aqi_v is not None:
+                    aqi_vals.append(aqi_v)
                     max_aqi = aqi_v if max_aqi is None else max(max_aqi, aqi_v)
                 uv_v = float(aq["uv_index_max"]) if aq and aq["uv_index_max"] is not None else None
                 if uv_v is not None:
@@ -862,8 +907,10 @@ class V2WeatherStore:
                 max_daily_rain_date=max_rain_date,
                 max_temp_c=round(max_temp, 2) if max_temp is not None else None,
                 min_temp_c=round(min_temp, 2) if min_temp is not None else None,
+                avg_aqi=round(sum(aqi_vals) / len(aqi_vals), 1) if aqi_vals else None,
                 max_aqi=max_aqi,
                 max_uv=round(max_uv, 2) if max_uv is not None else None,
+                max_wind_kmh=round(max_wind, 2) if max_wind is not None else None,
             )
             series_list.append(ObservationPointSeries(location=unit_info, rows=rows, summary=summary))
 
@@ -873,3 +920,79 @@ class V2WeatherStore:
             metrics=list(metrics),
             series=series_list,
         )
+
+    def get_observations_hourly(
+        self,
+        *,
+        unit_ids: Sequence[int],
+    ) -> HourlyObservationsV2Response:
+        """Load today's 24-hour comparison series strictly keyed by unit_id (1..3 units)."""
+        deduped_ids = self._dedupe_unit_ids(unit_ids)
+        conn = self._conn()
+        fallback_iso = datetime.now(VN_TZ).strftime("%Y-%m-%d")
+        series_list: List[HourlyObservationPointSeries] = []
+        resolved_date: Optional[str] = None
+
+        for uid in deduped_ids:
+            unit_info, cell_map = self._get_unit_grid_cells(conn, uid)
+            rows = self._load_today_hourly_points(
+                conn,
+                ecmwf_cid=cell_map.get("ecmwf_ifs"),
+                aq_cid=cell_map.get("cams_global"),
+                fallback_iso=fallback_iso,
+            )
+            if resolved_date is None and rows and rows[0].date:
+                resolved_date = rows[0].date
+
+            tot_precip = 0.0
+            rain_hours = 0
+            max_rain: Optional[float] = None
+            max_rain_label: Optional[str] = None
+            max_pop: Optional[int] = None
+            min_temp: Optional[float] = None
+            max_temp: Optional[float] = None
+            aqi_vals: List[int] = []
+            max_aqi: Optional[int] = None
+            max_uv: Optional[float] = None
+            max_wind: Optional[float] = None
+
+            for pt in rows:
+                if pt.precipitation_mm is not None:
+                    tot_precip += pt.precipitation_mm
+                    if pt.precipitation_mm >= 0.1:
+                        rain_hours += 1
+                    if max_rain is None or pt.precipitation_mm > max_rain:
+                        max_rain = pt.precipitation_mm
+                        max_rain_label = pt.hour_label
+                if pt.precipitation_probability is not None:
+                    max_pop = pt.precipitation_probability if max_pop is None else max(max_pop, pt.precipitation_probability)
+                if pt.temperature_c is not None:
+                    min_temp = pt.temperature_c if min_temp is None else min(min_temp, pt.temperature_c)
+                    max_temp = pt.temperature_c if max_temp is None else max(max_temp, pt.temperature_c)
+                if pt.us_aqi is not None:
+                    aqi_vals.append(pt.us_aqi)
+                    max_aqi = pt.us_aqi if max_aqi is None else max(max_aqi, pt.us_aqi)
+                if pt.uv_index is not None:
+                    max_uv = pt.uv_index if max_uv is None else max(max_uv, pt.uv_index)
+                if pt.wind_speed_kmh is not None:
+                    max_wind = pt.wind_speed_kmh if max_wind is None else max(max_wind, pt.wind_speed_kmh)
+
+            summary = HourlyObservationSummary(
+                hours_count=len(rows),
+                total_precip_mm=round(tot_precip, 2),
+                rain_hours_count=rain_hours,
+                max_hourly_rain_mm=round(max_rain, 2) if max_rain is not None else None,
+                max_hourly_rain_label=max_rain_label,
+                max_pop_pct=max_pop,
+                min_temp_c=round(min_temp, 2) if min_temp is not None else None,
+                max_temp_c=round(max_temp, 2) if max_temp is not None else None,
+                avg_aqi=round(sum(aqi_vals) / len(aqi_vals), 1) if aqi_vals else None,
+                max_aqi=max_aqi,
+                max_uv=round(max_uv, 2) if max_uv is not None else None,
+                max_wind_kmh=round(max_wind, 2) if max_wind is not None else None,
+            )
+            series_list.append(
+                HourlyObservationPointSeries(location=unit_info, rows=rows, summary=summary)
+            )
+
+        return HourlyObservationsV2Response(date=resolved_date or fallback_iso, series=series_list)
