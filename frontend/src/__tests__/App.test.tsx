@@ -1,998 +1,346 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+// Mock MapLibre GL JS & CSS cleanly for jsdom tests
+vi.mock("maplibre-gl/dist/maplibre-gl.css", () => ({}));
+vi.mock("maplibre-gl/dist/maplibre-gl-worker.mjs?url", () => ({ default: "mock-worker.mjs" }));
+vi.mock("maplibre-gl", () => {
+  class MockGeoJSONSource {
+    setData = vi.fn();
+  }
+  class MockMap {
+    private handlers: Record<string, Array<(...args: unknown[]) => void>> = {};
+    private sources: Record<string, MockGeoJSONSource> = {
+      neighbors: new MockGeoJSONSource(),
+      provinces: new MockGeoJSONSource(),
+      wards: new MockGeoJSONSource(),
+      islands: new MockGeoJSONSource(),
+    };
+    addControl = vi.fn();
+    flyTo = vi.fn();
+    getZoom = vi.fn(() => 4.65);
+    getCanvas = vi.fn(() => ({ style: { cursor: "" } }));
+    getSource = vi.fn((id: string) => this.sources[id]);
+    queryRenderedFeatures = vi.fn(() => []);
+    on = vi.fn((event: string, ...args: unknown[]) => {
+      const cb = args[args.length - 1] as (...a: unknown[]) => void;
+      this.handlers[event] = this.handlers[event] ?? [];
+      this.handlers[event].push(cb);
+      if (event === "load") {
+        setTimeout(() => cb(), 0);
+      }
+    });
+    off = vi.fn();
+    remove = vi.fn();
+  }
+  class MockNavigationControl {}
+  return {
+    default: {
+      Map: MockMap,
+      NavigationControl: MockNavigationControl,
+      config: { WORKER_URL: "" },
+    },
+    Map: MockMap,
+    NavigationControl: MockNavigationControl,
+    config: { WORKER_URL: "" },
+  };
+});
+
 import App from "../App";
-import { EN } from "../i18n/en";
 import type {
-  HealthResponse,
-  LocationItem,
-  ObservationsQueryResponse,
-  PredictResponse,
-  ProvinceGeoJson,
-  ProvinceGridOverlapData,
-} from "../types/api";
+  ForecastV2Response,
+  HealthV2Response,
+  LocationSearchItem,
+  MapSnapshotResponse,
+  ObservationsV2Response,
+} from "../types/v2";
 
-const MOCK_GRID_OVERLAP: ProvinceGridOverlapData = {
-  schema_version: "1.0",
-  generated_at_utc: "2026-11-20T00:00:00Z",
-  earth_radius_km: 6371.0088,
-  unit_count: 2,
-  units: {
-    HCMC: {
-      location_id: "HCMC",
-      display_name: "Ho Chi Minh City",
-      representative_point: { lat: 10.7769, lon: 106.7009 },
-      polygon_area_km2: 2095.5,
-      merra2_grid: {
-        resolution_deg: "0.5x0.625",
-        representative_cell: {
-          cell_id: "MERRA2_201_747",
-          lat_min: 10.75,
-          lat_max: 11.25,
-          lon_min: 106.5625,
-          lon_max: 107.1875,
-          cell_area_km2: 3795.8,
-          cell_height_km: 55.6,
-          cell_width_km: 68.3,
-          intersection_area_km2: 1200.0,
-          pct_of_province_area: 57.27,
-          pct_of_cell_area: 31.5,
-          contains_representative_point: true,
-        },
-        cell_dimensions_km_at_phi: { height_km: 55.6, width_km: 68.3, area_km2: 3795.8 },
-        intersecting_cell_count: 1,
-        pct_sum: 100.0,
-        intersecting_cells: [
-          {
-            cell_id: "MERRA2_201_747",
-            lat_min: 10.75,
-            lat_max: 11.25,
-            lon_min: 106.5625,
-            lon_max: 107.1875,
-            cell_area_km2: 3795.8,
-            cell_height_km: 55.6,
-            cell_width_km: 68.3,
-            intersection_area_km2: 2095.5,
-            pct_of_province_area: 100.0,
-            pct_of_cell_area: 55.21,
-            contains_representative_point: true,
-          },
-        ],
-      },
-      ceres_grid: {
-        resolution_deg: "1.0x1.0",
-        representative_cell: {
-          cell_id: "CERES_10_106",
-          lat_min: 10.0,
-          lat_max: 11.0,
-          lon_min: 106.0,
-          lon_max: 107.0,
-          cell_area_km2: 12145.6,
-          cell_height_km: 111.2,
-          cell_width_km: 109.2,
-          intersection_area_km2: 1900.0,
-          pct_of_province_area: 90.67,
-          pct_of_cell_area: 15.63,
-          contains_representative_point: true,
-        },
-        cell_dimensions_km_at_phi: { height_km: 111.2, width_km: 109.2, area_km2: 12145.6 },
-        intersecting_cell_count: 1,
-        pct_sum: 100.0,
-        intersecting_cells: [
-          {
-            cell_id: "CERES_10_106",
-            lat_min: 10.0,
-            lat_max: 11.0,
-            lon_min: 106.0,
-            lon_max: 107.0,
-            cell_area_km2: 12145.6,
-            cell_height_km: 111.2,
-            cell_width_km: 109.2,
-            intersection_area_km2: 2095.5,
-            pct_of_province_area: 100.0,
-            pct_of_cell_area: 17.25,
-            contains_representative_point: true,
-          },
-        ],
-      },
-    },
-    HANOI: {
-      location_id: "HANOI",
-      display_name: "Ha Noi",
-      representative_point: { lat: 21.0285, lon: 105.8542 },
-      polygon_area_km2: 3358.6,
-      merra2_grid: {
-        resolution_deg: "0.5x0.625",
-        representative_cell: null,
-        cell_dimensions_km_at_phi: { height_km: 55.6, width_km: 64.8, area_km2: 3604.2 },
-        intersecting_cell_count: 1,
-        pct_sum: 100.0,
-        intersecting_cells: [
-          {
-            cell_id: "MERRA2_221_746",
-            lat_min: 20.75,
-            lat_max: 21.25,
-            lon_min: 105.9375,
-            lon_max: 106.5625,
-            cell_area_km2: 3604.2,
-            cell_height_km: 55.6,
-            cell_width_km: 64.8,
-            intersection_area_km2: 3358.6,
-            pct_of_province_area: 100.0,
-            pct_of_cell_area: 93.18,
-            contains_representative_point: true,
-          },
-        ],
-      },
-      ceres_grid: {
-        resolution_deg: "1.0x1.0",
-        representative_cell: null,
-        cell_dimensions_km_at_phi: { height_km: 111.2, width_km: 103.8, area_km2: 11541.5 },
-        intersecting_cell_count: 1,
-        pct_sum: 100.0,
-        intersecting_cells: [
-          {
-            cell_id: "CERES_21_105",
-            lat_min: 21.0,
-            lat_max: 22.0,
-            lon_min: 105.0,
-            lon_max: 106.0,
-            cell_area_km2: 11541.5,
-            cell_height_km: 111.2,
-            cell_width_km: 103.8,
-            intersection_area_km2: 3358.6,
-            pct_of_province_area: 100.0,
-            pct_of_cell_area: 29.1,
-            contains_representative_point: true,
-          },
-        ],
-      },
-    },
-  },
+const HCMC_UNIT: LocationSearchItem = {
+  unit_id: 29,
+  code: "VN_P_29",
+  name_vi: "Thành phố Hồ Chí Minh",
+  unit_type: "province",
+  parent_province_id: null,
+  parent_province_name_vi: null,
+  lat: 10.78,
+  lon: 106.7,
+  elevation_m: 8,
+  is_island: false,
+  legacy_name_vi: null,
+  legacy_level: null,
+  mapping_note: null,
 };
 
-const MOCK_GEOJSON: ProvinceGeoJson = {
-  type: "FeatureCollection",
-  features: [
+const BINH_DUONG_LEGACY: LocationSearchItem = {
+  ...HCMC_UNIT,
+  legacy_name_vi: "Tỉnh Bình Dương",
+  legacy_level: "province",
+  mapping_note: "Sáp nhập 2025",
+};
+
+const MOCK_HEALTH: HealthV2Response = {
+  status: "ok",
+  integrity_check: "ok",
+  admin_units_count: 745,
+  provinces_and_islands_count: 36,
+  wards_count: 709,
+  aliases_count: 15637,
+  history_start_date: "2001-01-01",
+  history_end_date: "2026-11-18",
+  forecast_start_date: "2026-11-19",
+  forecast_end_date: "2026-11-25",
+  aq_start_date: "2013-01-01",
+  aq_end_date: "2026-11-25",
+};
+
+const MOCK_SNAPSHOT: MapSnapshotResponse = {
+  metric: "pop_prob",
+  metric_label_vi: "Xác suất mưa",
+  unit: "%",
+  model: "ecmwf_ifs",
+  date: "2026-11-19",
+  color_stops: [
+    { threshold: 0, color: "#e2e8f0", label_vi: "0%" },
+    { threshold: 50, color: "#38bdf8", label_vi: "50%" },
+    { threshold: 80, color: "#0369a1", label_vi: "80%+" },
+  ],
+  provinces: [
     {
-      type: "Feature",
-      properties: {
-        polygon_code: "VN_HO_CHI_MINH",
-        location_id: "HCMC",
-        display_name: "Ho Chi Minh City",
-        source: "geoBoundaries",
-      },
-      geometry: {
-        type: "Polygon",
-        coordinates: [
-          [
-            [106.58, 10.65],
-            [106.95, 10.65],
-            [106.95, 11.12],
-            [106.58, 11.12],
-            [106.58, 10.65],
-          ],
-        ],
-      },
-    },
-    {
-      type: "Feature",
-      properties: {
-        polygon_code: "VN_HA_NOI",
-        location_id: "HANOI",
-        display_name: "Ha Noi",
-        source: "geoBoundaries",
-      },
-      geometry: {
-        type: "Polygon",
-        coordinates: [
-          [
-            [105.45, 20.85],
-            [105.92, 20.85],
-            [105.92, 21.22],
-            [105.45, 21.22],
-            [105.45, 20.85],
-          ],
-        ],
-      },
-    },
-    {
-      type: "Feature",
-      properties: {
-        polygon_code: "VN_CAN_THO",
-        location_id: "CAN_THO",
-        display_name: "Can Tho",
-        source: "geoBoundaries",
-      },
-      geometry: {
-        type: "Polygon",
-        coordinates: [
-          [
-            [105.35, 9.85],
-            [105.85, 9.85],
-            [105.85, 10.18],
-            [105.35, 10.18],
-            [105.35, 9.85],
-          ],
-        ],
-      },
+      unit_id: 29,
+      code: "VN_P_29",
+      name_vi: "Thành phố Hồ Chí Minh",
+      unit_type: "province",
+      parent_province_id: null,
+      is_island: false,
+      value: 75,
+      lat: 10.78,
+      lon: 106.7,
     },
   ],
+  wards: [],
 };
 
-const MOCK_HEALTH: HealthResponse = {
-  status: "healthy",
-  service: "HCMC Rainfall Forecasting Engine",
-  version: "1.2.0",
-  predictor_loaded: true,
-  model_source: "local",
-  weather_backend: "sqlite",
-  db_role: "bundled_demo_db",
-  default_complete_anchor_date: "2026-08-30",
-  data_snapshot_date: "2026-11-18",
-  scan_window_start: "2026-04-23",
-  scan_window_end: "2026-11-18",
-  scan_window_total_days: 210,
-  latest_precip_obs_date: "2026-11-15",
-  latest_partial_obs_explanation:
-    "On 2026-11-15, precipitation (3.32 mm) and 19 of 24 meteorology variables are present, while 5 remain missing (T2M_MAX, WS2M_MIN, WS2M_RANGE, WS10M_MIN, GWETPROF).",
-  anchor_range: { min: "2001-02-04", max: "2026-08-30" },
-  data_latency: {
-    last_ingest_run_id: "audit_probe_01",
-    last_ingest_at_utc: "2026-11-19T08:40:00Z",
-    scan_window_start: "2026-04-23",
-    scan_window_end: "2026-11-18",
-    scan_window_total_days: 210,
-    groups: {
-      METEO_GEOSIT: { last_valid_date: "2026-11-14", lag_days_vs_scan_end: 4, valid_days_in_window: 206 },
-      RAD_FLASHFLUX: { last_valid_date: "2026-11-13", lag_days_vs_scan_end: 5, valid_days_in_window: 204 },
-      RAD_CERES_SYN1DEG: { last_valid_date: "2026-08-30", lag_days_vs_scan_end: 80, valid_days_in_window: 130 },
-    },
+const MOCK_FORECAST: ForecastV2Response = {
+  unit: HCMC_UNIT,
+  model: "ecmwf_ifs",
+  yesterday: {
+    date: "2026-11-18",
+    data_stage: "archive",
+    weather_code: 63,
+    precipitation_sum: 14.2,
+    temperature_2m_min: 24.5,
+    temperature_2m_max: 31.8,
+    pop_prob: null,
   },
-  journal_mode: "delete",
-};
-
-const DEFAULT_LOCATIONS: LocationItem[] = [
-  {
-    location_id: "HCMC",
-    display_name: "Ho Chi Minh City",
-    latitude: 10.7769,
-    longitude: 106.7009,
-    meteo_grid_note: "MERRA-2 / GEOS-IT 0.5 x 0.625 deg",
-    rad_grid_note: "CERES SYN1deg / FLASHFlux 1.0 x 1.0 deg",
-    time_standard: "LST",
-    is_active: true,
-  },
-];
-
-const MOCK_PREDICT: PredictResponse = {
-  anchor_date: "2026-08-30",
-  anchor_split_regime: "POST_TEST",
-  run_date: "2026-11-19",
-  run_timezone: "Asia/Ho_Chi_Minh",
-  effective_future_days: 0,
-  future_forecast_notice: "This output replays 7 days after 2026-08-30 using completed archive data.",
-  db_role: "bundled_demo_db",
-  daily_forecasts: [
-    {
-      target_date: "2026-08-31",
-      horizon_day: 1,
-      status: "past_observed",
-      observed_mm: 4.8,
-      predictions: { "SC-35": 5.2, "SC-30": 6.1, "SC-31": 4.9, BASELINE_CLIMATOLOGY_DOY: 4.7, BASELINE_PERSISTENCE: 2.0 },
-    },
-    {
-      target_date: "2026-09-01",
-      horizon_day: 2,
-      status: "past_observed",
-      observed_mm: 0.2,
-      predictions: { "SC-35": 3.4, "SC-30": 3.9, "SC-31": 3.5, BASELINE_CLIMATOLOGY_DOY: 4.5, BASELINE_PERSISTENCE: 2.0 },
-    },
-    {
-      target_date: "2026-09-02",
-      horizon_day: 3,
-      status: "past_observed",
-      observed_mm: 6.5,
-      predictions: { "SC-35": 5.9, "SC-30": 5.1, "SC-31": 5.4, BASELINE_CLIMATOLOGY_DOY: 4.8, BASELINE_PERSISTENCE: 2.0 },
-    },
-  ],
-  run_timestamp: "2026-11-19T08:40:00Z",
-  model_source: "local",
-  history_backend: "sqlite",
-  data_as_of: "2026-08-30",
-  lag_days: 81,
-  forecast_horizon_mode: "retrospective_hindcast_only",
-  anchor_completeness_regime: "COMPLETE_ALL_35",
-};
-
-const MOCK_OBS_DAILY_90D: ObservationsQueryResponse = {
-  location_id: "HCMC",
-  display_name: "Ho Chi Minh City",
-  db_role: "bundled_demo_db",
-  has_data: true,
-  empty_reason: null,
-  granularity: "daily",
-  start_date: "2026-08-22",
-  end_date: "2026-11-19",
-  valid_range: { min_date: "2001-01-01", max_date: "2026-11-19" },
-  finality_mode: "source_header_transition",
-  finality_cutoff_date: "2026-09-30",
-  last_scan_date: "2026-11-18",
-  probe_date: "2026-11-19",
-  probe_timestamp_utc: "2026-11-19T08:40:00Z",
-  finality_rule: "FINALIZED when PRECTOTCORR IS NOT NULL and obs_date <= 2026-09-30.",
-  series: [
-    ...Array.from({ length: 16 }, (_, idx) => {
-      const d = new Date(Date.UTC(2026, 7, 22 + idx)).toISOString().slice(0, 10);
-      return {
-        date: d,
-        period_end: d,
-        precip_mm: Number((2.5 + (idx % 4)).toFixed(2)),
-        precip_total_mm: Number((2.5 + (idx % 4)).toFixed(2)),
-        precip_daily_mean_mm: Number((2.5 + (idx % 4)).toFixed(2)),
-        published_days_count: 1,
-        calendar_days_count: 1,
-        status: "FINALIZED" as const,
-      };
-    }),
-    {
-      date: "2026-10-05",
-      period_end: "2026-10-05",
-      precip_mm: 7.4,
-      precip_total_mm: 7.4,
-      precip_daily_mean_mm: 7.4,
-      published_days_count: 1,
-      calendar_days_count: 1,
-      status: "PROVISIONAL",
-    },
-    {
-      date: "2026-11-15",
-      period_end: "2026-11-15",
-      precip_mm: 3.32,
-      precip_total_mm: 3.32,
-      precip_daily_mean_mm: 3.32,
-      published_days_count: 1,
-      calendar_days_count: 1,
-      status: "PROVISIONAL",
-    },
-    {
-      date: "2026-11-18",
-      period_end: "2026-11-18",
-      precip_mm: null,
-      precip_total_mm: null,
-      precip_daily_mean_mm: null,
-      published_days_count: 0,
-      calendar_days_count: 1,
-      status: "NOT_PUBLISHED",
-    },
+  daily_7d: [
     {
       date: "2026-11-19",
-      period_end: "2026-11-19",
-      precip_mm: null,
-      precip_total_mm: null,
-      precip_daily_mean_mm: null,
-      published_days_count: 0,
-      calendar_days_count: 1,
-      status: "NOT_PUBLISHED",
+      weekday_vi: "Thứ Năm",
+      weather_code: 80,
+      pop_prob: 75,
+      precipitation_sum: 12.4,
+      rain_p50: 9.0,
+      rain_p90: 21.5,
+      rain_max: 29.0,
+      temperature_2m_min: 25.0,
+      temperature_2m_max: 32.5,
+    },
+    {
+      date: "2026-11-20",
+      weekday_vi: "Thứ Sáu",
+      weather_code: 2,
+      pop_prob: 20,
+      precipitation_sum: 0.4,
+      rain_p50: 0.2,
+      rain_p90: 1.5,
+      rain_max: 2.0,
+      temperature_2m_min: 24.8,
+      temperature_2m_max: 33.1,
     },
   ],
-  forecast_overlay: [
-    { date: "2026-08-31", horizon_day: 1, pred_mm: 5.2 },
-    { date: "2026-09-01", horizon_day: 2, pred_mm: 3.4 },
-    { date: "2026-09-02", horizon_day: 3, pred_mm: 5.9 },
-  ],
-  forecast_overlay_anchor_date: "2026-08-30",
-  summary: {
-    total_precip_mm: 62.72,
-    rain_days_ge_1mm: 18,
-    finalized_days: 16,
-    provisional_days: 2,
-    not_published_days: 2,
-    published_days: 18,
-    calendar_days: 20,
+  air_quality_today: {
+    date: "2026-11-19",
+    us_aqi_max: 72,
+    aqi_category_vi: "Trung bình",
+    aqi_color_hex: "#eab308",
+    pm2_5_mean: 21.4,
+    pm2_5_max: 31.2,
+    pm10_mean: 36.8,
+    uv_index_max: 8.4,
+    uv_category_vi: "Rất cao",
+  },
+  today_highlights: {
+    uv_index_max: 8.4,
+    uv_category_vi: "Rất cao",
+    relative_humidity_2m_mean: 78,
+    humidity_label_vi: "Ẩm",
+    wind_speed_10m_max: 19.5,
+    wind_gusts_10m_max: 33.2,
+    wind_direction_10m_dominant: 135,
+    wind_direction_cardinal_vi: "Đông Nam",
+    apparent_temperature_max: 36.2,
+    precipitation_hours: 3.0,
   },
 };
 
-const MOCK_OBS_WEEKLY: ObservationsQueryResponse = {
-  ...MOCK_OBS_DAILY_90D,
-  granularity: "weekly",
-  start_date: "2024-11-20",
-  end_date: "2026-11-19",
+const MOCK_OBS: ObservationsV2Response = {
+  start_date: "2026-10-20",
+  end_date: "2026-11-18",
+  metrics: ["rain", "temp", "humidity", "wind", "aq", "uv"],
   series: [
     {
-      date: "2024-11-20",
-      period_end: "2024-11-24",
-      precip_mm: null,
-      precip_total_mm: 14.0,
-      precip_daily_mean_mm: 2.8,
-      published_days_count: 5,
-      calendar_days_count: 7,
-      status: "FINALIZED",
-    },
-    {
-      date: "2024-11-25",
-      period_end: "2024-12-01",
-      precip_mm: null,
-      precip_total_mm: 24.5,
-      precip_daily_mean_mm: 3.5,
-      published_days_count: 7,
-      calendar_days_count: 7,
-      status: "FINALIZED",
-    },
-    {
-      date: "2024-12-02",
-      period_end: "2024-12-08",
-      precip_mm: null,
-      precip_total_mm: 28.0,
-      precip_daily_mean_mm: 4.0,
-      published_days_count: 7,
-      calendar_days_count: 7,
-      status: "FINALIZED",
-    },
-    {
-      date: "2026-11-09",
-      period_end: "2026-11-15",
-      precip_mm: null,
-      precip_total_mm: 6.4,
-      precip_daily_mean_mm: 3.2,
-      published_days_count: 2,
-      calendar_days_count: 7,
-      status: "PROVISIONAL",
-    },
-    {
-      date: "2026-11-16",
-      period_end: "2026-11-19",
-      precip_mm: null,
-      precip_total_mm: null,
-      precip_daily_mean_mm: null,
-      published_days_count: 0,
-      calendar_days_count: 7,
-      status: "NOT_PUBLISHED",
+      location: HCMC_UNIT,
+      rows: [
+        {
+          date: "2026-11-17",
+          data_stage: "archive",
+          weather_code: 3,
+          precipitation_sum: 4.5,
+          rain_sum: 4.5,
+          precipitation_hours: 1,
+          temperature_2m_max: 32.0,
+          temperature_2m_min: 24.2,
+          apparent_temperature_max: 35.1,
+          relative_humidity_2m_mean: 79,
+          wind_speed_10m_max: 15.0,
+          wind_gusts_10m_max: 25.0,
+          wind_direction_10m_dominant: 120,
+          us_aqi_max: 68,
+          pm2_5_mean: 18.0,
+          pm10_mean: 29.0,
+          uv_index_max: 7.5,
+        },
+        {
+          date: "2026-11-18",
+          data_stage: "archive",
+          weather_code: 63,
+          precipitation_sum: 14.2,
+          rain_sum: 14.2,
+          precipitation_hours: 3,
+          temperature_2m_max: 31.8,
+          temperature_2m_min: 24.5,
+          apparent_temperature_max: 34.8,
+          relative_humidity_2m_mean: 82,
+          wind_speed_10m_max: 17.5,
+          wind_gusts_10m_max: 28.0,
+          wind_direction_10m_dominant: 130,
+          us_aqi_max: 62,
+          pm2_5_mean: 16.5,
+          pm10_mean: 26.0,
+          uv_index_max: 6.8,
+        },
+      ],
+      summary: {
+        days_count: 2,
+        total_precip_mm: 18.7,
+        rain_days_ge_1mm: 2,
+        max_daily_rain_mm: 14.2,
+        max_daily_rain_date: "2026-11-18",
+        max_temp_c: 32.0,
+        min_temp_c: 24.2,
+        max_aqi: 68,
+        max_uv: 7.5,
+      },
     },
   ],
 };
 
-const MOCK_OBS_EMPTY_HANOI: ObservationsQueryResponse = {
-  location_id: "HANOI",
-  display_name: "Ha Noi",
-  db_role: "bundled_demo_db",
-  has_data: false,
-  empty_reason: "No observations have been ingested for this location yet.",
-  granularity: "daily",
-  start_date: "2026-08-22",
-  end_date: "2026-11-19",
-  valid_range: { min_date: "2001-01-01", max_date: "2026-11-19" },
-  finality_mode: "source_header_transition",
-  finality_cutoff_date: "2026-09-30",
-  last_scan_date: "2026-11-18",
-  probe_date: "2026-11-19",
-  probe_timestamp_utc: "2026-11-19T08:40:00Z",
-  finality_rule: "FINALIZED when PRECTOTCORR IS NOT NULL and obs_date <= 2026-09-30.",
-  series: [],
-  forecast_overlay: [],
-  forecast_overlay_anchor_date: "2026-08-30",
-  summary: {
-    total_precip_mm: 0,
-    rain_days_ge_1mm: 0,
-    finalized_days: 0,
-    provisional_days: 0,
-    not_published_days: 0,
-    published_days: 0,
-    calendar_days: 0,
-  },
-};
-
-const VIETNAM_DIACRITIC_REGEX =
-  /[àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]/i;
-
-function installFetchMock(overrides?: { predict?: PredictResponse }) {
-  const predictCalls: string[] = [];
-  const observationCalls: string[] = [];
-  const externalUrls: string[] = [];
-  const predictPayload = overrides?.predict ?? MOCK_PREDICT;
-
-  const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input.toString();
-    if (/^https?:\/\//i.test(url)) {
-      externalUrls.push(url);
-      throw new Error(`Unexpected external fetch blocked by test: ${url}`);
-    }
-    if (url.endsWith("/health")) {
-      return new Response(JSON.stringify(MOCK_HEALTH), { status: 200 });
-    }
-    if (url.endsWith("/locations")) {
-      return new Response(JSON.stringify({ db_role: "bundled_demo_db", locations: DEFAULT_LOCATIONS }), {
-        status: 200,
-      });
-    }
-    if (url.includes("/map/vietnam_63_provinces.geojson")) {
-      return new Response(JSON.stringify(MOCK_GEOJSON), { status: 200 });
-    }
-    if (url.includes("/map/province_grid_overlap.json")) {
-      return new Response(JSON.stringify(MOCK_GRID_OVERLAP), { status: 200 });
-    }
-    if (url.startsWith("/observations")) {
-      observationCalls.push(url);
-      if (url.includes("location_id=HANOI")) {
-        return new Response(JSON.stringify(MOCK_OBS_EMPTY_HANOI), { status: 200 });
-      }
-      if (url.includes("granularity=weekly")) {
-        return new Response(JSON.stringify(MOCK_OBS_WEEKLY), { status: 200 });
-      }
-      return new Response(JSON.stringify(MOCK_OBS_DAILY_90D), { status: 200 });
-    }
-    if (url.endsWith("/predict")) {
-      predictCalls.push(String(init?.body ?? ""));
-      return new Response(JSON.stringify(predictPayload), { status: 200 });
-    }
-    return new Response("Not found", { status: 404 });
-  });
-
-  vi.stubGlobal("fetch", fetchSpy);
-  return { predictCalls, observationCalls, externalUrls };
+function makeJsonResponse(payload: unknown): Response {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
+  } as unknown as Response;
 }
 
-describe("Round 10 English SPA, Single-Model Main, 2-Layer Map & Data Retrieval", () => {
+describe("Vietnamese Weather Console v2.0", () => {
   beforeEach(() => {
-    vi.unstubAllGlobals();
-    Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1280 });
-  });
-
-  it("renders single-model @serving line chart, exact 3 tabs, no banned words/UI, and same-origin requests only", async () => {
-    const { externalUrls } = installFetchMock();
-    render(<App initialGeoJson={MOCK_GEOJSON} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("forecast-line-chart")).toBeInTheDocument();
-    });
-
-    // Exactly 3 tabs; Comparison & scores must be completely absent
-    expect(screen.getByRole("button", { name: EN.tabs.forecast })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: EN.tabs.data })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: EN.tabs.governance })).toBeInTheDocument();
-    expect(screen.queryByText(/Comparison & scores/i)).not.toBeInTheDocument();
-
-    // No anchor_date input or presets
-    expect(document.querySelector('input[type="date"]')).toBeNull();
-    expect(screen.queryByRole("button", { name: /Mid-monsoon/i })).not.toBeInTheDocument();
-
-    // New main heading & dashed Forecast / solid Observed polylines
-    expect(
-      screen.getByText(/Forecast issued from data up to 30 Aug 2026 \(latest complete input\)\. Today: 19 Nov 2026/)
-    ).toBeInTheDocument();
-    const chartSvg = screen.getByTestId("forecast-line-chart");
-    expect(chartSvg.querySelector("path[data-series='forecast']")?.getAttribute("stroke-dasharray")).toBeTruthy();
-    expect(chartSvg.querySelector("path[data-series='observed']")?.getAttribute("stroke-dasharray")).toBeNull();
-
-    // Dates instead of +1d..+7d
-    expect(screen.getAllByText("31 Aug 2026").length).toBeGreaterThanOrEqual(2);
-    expect(screen.queryByText("+1d")).not.toBeInTheDocument();
-
-    // Toggle 14 prior observations switch triggers /observations query
-    const priorToggle = screen.getByLabelText(EN.forecast.priorObservationsToggle);
-    fireEvent.click(priorToggle);
-    await waitFor(() => {
-      expect(screen.getByTestId("forecast-line-chart").querySelectorAll("circle[data-series='observed']").length).toBeGreaterThan(3);
-    });
-
-    // Zero banned words, zero Vietnamese diacritics, zero external network requests
-    const text = document.body.textContent ?? "";
-    expect(text).not.toMatch(/\bnormalized\b/i);
-    expect(text).not.toMatch(/\bnext 7 days\b/i);
-    expect(text).not.toMatch(/effective_future_days|COMPLETE_ALL_35/i);
-    expect(VIETNAM_DIACRITIC_REGEX.test(text)).toBe(false);
-    expect(externalUrls).toEqual([]);
-  });
-
-  it("supports independent Province boundaries / Grid cells toggles, multi-select table, and Forecast not available yet on unsupported province", async () => {
-    const { predictCalls } = installFetchMock();
-    render(<App initialGeoJson={MOCK_GEOJSON} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("selected-locations-table")).toBeInTheDocument();
-      expect(screen.getByTestId("forecast-line-chart")).toBeInTheDocument();
-    });
-    const baselinePredicts = predictCalls.length;
-
-    const boundToggle = screen.getByLabelText(EN.map.toggleBoundaries);
-    const gridToggle = screen.getByLabelText(EN.map.toggleGridCells);
-    expect(screen.getByTestId("map-boundaries-layer")).toBeInTheDocument();
-    expect(screen.getByTestId("map-grid-layer")).toBeInTheDocument();
-
-    // Toggle off boundaries alone -> grid remains
-    fireEvent.click(boundToggle);
-    expect(screen.queryByTestId("map-boundaries-layer")).not.toBeInTheDocument();
-    expect(screen.getByTestId("map-grid-layer")).toBeInTheDocument();
-
-    // Toggle boundaries back on, toggle grid off -> boundaries remain
-    fireEvent.click(boundToggle);
-    fireEvent.click(gridToggle);
-    expect(screen.getByTestId("map-boundaries-layer")).toBeInTheDocument();
-    expect(screen.queryByTestId("map-grid-layer")).not.toBeInTheDocument();
-    fireEvent.click(gridToggle);
-
-    // Click Ha Noi (unsupported) -> keeps HCMC forecast active by default, shows forecast tabs,
-    // switching to Ha Noi tab shows deduplicated heading "{DisplayName} — Forecast not available yet" with zero new /predict calls
-    const hanoiPoly = document.querySelector('path[data-location-id="HANOI"]');
-    expect(hanoiPoly).not.toBeNull();
-    fireEvent.click(hanoiPoly!);
-
-    const tabsBar = screen.getByTestId("forecast-location-tabs");
-    expect(tabsBar).toBeInTheDocument();
-    expect(screen.getByTestId("forecast-line-chart")).toBeInTheDocument();
-    expect(screen.getByTestId("forecast-spatial-note")).toHaveTextContent("29.11%");
-
-    const hanoiTab = within(tabsBar).getByRole("tab", { name: /Ha Noi/i });
-    fireEvent.click(hanoiTab);
-
-    const unavailable = screen.getByTestId("forecast-unavailable-panel");
-    expect(unavailable).toHaveTextContent("Ha Noi — Forecast not available yet");
-    expect(unavailable.querySelectorAll("p").length).toBe(1);
-    expect(predictCalls.length).toBe(baselinePredicts);
-    const selectedTbl = screen.getByTestId("selected-locations-table");
-    expect(selectedTbl).toHaveTextContent("Ho Chi Minh City");
-    expect(selectedTbl).toHaveTextContent("Ha Noi");
-    expect(selectedTbl).toHaveTextContent("Not available yet");
-  });
-
-  it("renders Tab 2 Data retrieval with 3 colored segments, NOT_PUBLISHED gaps, auto Weekly switch, pagination, CSV export & empty state", async () => {
-    installFetchMock();
-    render(<App initialGeoJson={MOCK_GEOJSON} />);
-
-    fireEvent.click(screen.getByRole("button", { name: EN.tabs.data }));
-
-    await waitFor(() => {
-      expect(screen.getByTestId("observations-chart")).toBeInTheDocument();
-    });
-
-    const obsChart = screen.getByTestId("observations-chart");
-    expect(obsChart.querySelector("[data-segment='FINALIZED']")).not.toBeNull();
-    expect(obsChart.querySelector("[data-segment='PROVISIONAL']")).not.toBeNull();
-    expect(obsChart.querySelector("[data-segment='FORECAST']")).not.toBeNull();
-    expect(obsChart.querySelector("[data-gap-band='NOT_PUBLISHED']")).not.toBeNull();
-
-    // Switch to Long range (> 366d) -> switches to Weekly & allows Period total vs Daily mean
-    fireEvent.click(screen.getByRole("button", { name: EN.dataRetrieval.preset2Years }));
-    await waitFor(() => {
-      expect(screen.getByLabelText(EN.dataRetrieval.granularityLabel)).toHaveValue("weekly");
-    });
-
-    // Empty state for unpopulated location HANOI
-    fireEvent.change(screen.getByLabelText(EN.dataRetrieval.locationLabel), { target: { value: "HANOI" } });
-    await waitFor(() => {
-      expect(screen.getByText("No observations have been ingested for this location yet.")).toBeInTheDocument();
-    });
-
-    // Verify CSV download button works and produces NASA POWER header
-    fireEvent.change(screen.getByLabelText(EN.dataRetrieval.locationLabel), { target: { value: "HCMC" } });
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: EN.dataRetrieval.downloadCsv })).not.toBeDisabled();
-    });
-  });
-
-  it("renders Tab 3 System limitations with Spatial representativeness & 3 NASA POWER links, zero model-selection prose", async () => {
-    installFetchMock();
-    render(<App initialGeoJson={MOCK_GEOJSON} />);
-
-    fireEvent.click(screen.getByRole("button", { name: EN.tabs.governance }));
-
-    expect(screen.getByText("Spatial representativeness")).toBeInTheDocument();
-    expect(document.body.textContent).toContain("29.11%");
-    expect(document.body.textContent).toContain("16.12%");
-    expect(document.body.textContent).toContain("90.30%");
-    expect(screen.getByTestId("dynamic-snapshot-mode")).toHaveTextContent("Bundled Demo SQLite DB");
-    const hrefs = screen.getAllByRole("link").map((el) => el.getAttribute("href") ?? "");
-    expect(hrefs.some((h) => h.includes("power.larc.nasa.gov/docs/services"))).toBe(true);
-    expect(hrefs.some((h) => h.includes("power.larc.nasa.gov/docs/faqs/solar"))).toBe(true);
-    expect(hrefs.some((h) => h.includes("power.larc.nasa.gov/docs/methodology/data/sources"))).toBe(true);
-    // Removed model selection prose
-    expect(document.body.textContent).not.toMatch(/Validation-selected champion is SC-30/i);
-    expect(document.body.textContent).not.toMatch(/SC-31/i);
-  });
-
-  it("renders vertical day cards at 375px without horizontal overflow", async () => {
-    Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 375 });
-    installFetchMock();
-    render(<App initialGeoJson={MOCK_GEOJSON} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("mobile-day-cards")).toBeInTheDocument();
-    });
-    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
-    const cards = within(screen.getByTestId("mobile-day-cards"));
-    expect(cards.getByText("31 Aug 2026")).toBeInTheDocument();
-    expect(cards.getByText("5.20")).toBeInTheDocument();
-    expect(cards.getByText("4.80")).toBeInTheDocument();
-  });
-
-  it("enforces single i18n resource file, zero hardcoded JSX literals, and zero occurrences of 'normalized'", () => {
-    const rawModules = import.meta.glob(["../App.tsx", "../components/*.tsx", "../i18n/*.ts"], {
-      query: "?raw",
-      eager: true,
-      import: "default",
-    }) as Record<string, string>;
-
-    expect(Object.keys(rawModules).length).toBeGreaterThanOrEqual(5);
-
-    const jsxLiteralTextRe = /(?<![=<])>[^\S\r\n]*[A-Za-z][A-Za-z0-9 ,.;:()/-]{2,}[^\S\r\n]*</g;
-    const jsxLiteralAttrRe = /\b(?:title|placeholder|aria-label|alt)="[A-Za-z][^"]{1,}"/g;
-    const violations: string[] = [];
-    for (const [modPath, content] of Object.entries(rawModules)) {
-      if (/\bnormalized\b/i.test(content)) {
-        violations.push(`${modPath}: contains banned word 'normalized'`);
-      }
-      if (/\btelemetry\b/i.test(content)) {
-        violations.push(`${modPath}: contains replaced word 'telemetry'`);
-      }
-      if (modPath.endsWith(".tsx")) {
-        for (const m of content.match(jsxLiteralTextRe) ?? []) {
-          violations.push(`${modPath}: ${m.trim()}`);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/v2/health")) return makeJsonResponse(MOCK_HEALTH);
+      if (url.includes("/api/v2/locations/search")) {
+        if (url.includes("mode=pre_merger")) {
+          return makeJsonResponse({
+            mode: "pre_merger",
+            query: "Bình Dương",
+            total: 1,
+            results: [BINH_DUONG_LEGACY],
+          });
         }
-        for (const m of content.match(jsxLiteralAttrRe) ?? []) {
-          violations.push(`${modPath}: ${m.trim()}`);
-        }
+        return makeJsonResponse({
+          mode: "post_merger",
+          query: "Thành phố Hồ Chí Minh",
+          total: 1,
+          results: [HCMC_UNIT],
+        });
       }
+      if (url.includes("/api/v2/map/snapshot")) return makeJsonResponse(MOCK_SNAPSHOT);
+      if (url.includes("/api/v2/forecast/")) return makeJsonResponse(MOCK_FORECAST);
+      if (url.includes("/api/v2/observations")) return makeJsonResponse(MOCK_OBS);
+      return makeJsonResponse({ type: "Topology", objects: {} });
+    });
+  });
+
+  it("renders 100% Vietnamese UI without forbidden technical or export labels", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Thành phố Hồ Chí Minh" })).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("Dự báo 7 ngày tới")).toBeInTheDocument();
+    expect(screen.getByText("Chất lượng không khí hôm nay")).toBeInTheDocument();
+    expect(screen.getByText(/Đông Nam/)).toBeInTheDocument();
+
+    const bodyText = document.body.textContent ?? "";
+    const forbidden = [
+      "precipitation_sum",
+      "us_aqi_max",
+      "era5_seamless",
+      "MLflow",
+      "CI Runs",
+      "Active store",
+      "Retrospective archive replay",
+      "Export CSV",
+      "Export JSON",
+      "Xuất CSV",
+    ];
+    for (const token of forbidden) {
+      expect(bodyText).not.toContain(token);
     }
-    expect(violations).toEqual([]);
   });
 
-  it("supports map zoom controls, toggle-to-deselect, X button, Clear selection revert to HCMC, and scrollable 5-row selected table (Part A)", async () => {
-    installFetchMock();
-    render(<App initialGeoJson={MOCK_GEOJSON} />);
-
+  it("supports switching search mode to Địa chỉ cũ and selecting pre-merger province", async () => {
+    render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId("map-zoom-controls")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Thành phố Hồ Chí Minh" })).toBeInTheDocument();
     });
 
-    expect(screen.getByTestId("map-zoom-level")).toHaveTextContent("1×");
-    expect(screen.getByTestId("map-fit-selection-btn")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: EN.map.zoomInAria }));
-    expect(screen.getByTestId("map-zoom-level")).toHaveTextContent("1.3×");
-    fireEvent.click(screen.getByRole("button", { name: EN.map.zoomResetLabel }));
-    expect(screen.getByTestId("map-zoom-level")).toHaveTextContent("1×");
+    fireEvent.click(screen.getByRole("button", { name: "Địa chỉ cũ" }));
+    const input = screen.getByLabelText("Tìm kiếm địa điểm");
+    fireEvent.change(input, { target: { value: "Bình Dương" } });
 
-    const hanoiPoly = document.querySelector('path[data-location-id="HANOI"]');
-    const canThoPoly = document.querySelector('path[data-location-id="CAN_THO"]');
-    expect(hanoiPoly).not.toBeNull();
-    expect(canThoPoly).not.toBeNull();
-
-    // Select Ha Noi -> 2 selected, then click Ha Noi again -> toggles off back to HCMC
-    fireEvent.click(hanoiPoly!);
-    expect(screen.getByTestId("selected-count-badge")).toHaveTextContent("2 selected");
-    fireEvent.click(hanoiPoly!);
-    expect(screen.getByTestId("selected-count-badge")).toHaveTextContent("1 selected");
-
-    // Select Ha Noi + Can Tho -> remove Can Tho via X -> Clear selection reverts to HCMC
-    fireEvent.click(hanoiPoly!);
-    fireEvent.click(canThoPoly!);
-    expect(screen.getByTestId("selected-count-badge")).toHaveTextContent("3 selected");
-    fireEvent.click(screen.getByRole("button", { name: EN.map.deselectBtnLabel("Can Tho") }));
-    expect(screen.getByTestId("selected-count-badge")).toHaveTextContent("2 selected");
-
-    fireEvent.click(screen.getByRole("button", { name: EN.map.clearSelectionBtn }));
-    expect(screen.getByTestId("selected-count-badge")).toHaveTextContent("1 selected");
-    expect(screen.getByTestId("selected-locations-table")).toHaveTextContent("Ho Chi Minh City");
-    expect(document.querySelector(".selected-table-scroll")).not.toBeNull();
+    await waitFor(() => {
+      expect(screen.getByText("Tỉnh Bình Dương")).toBeInTheDocument();
+    });
   });
 
-  it("renders Tab 1 GridScalePanel with province selector, MERRA-2 + CERES SVG overlay, overlap %, and 35-var catalog (Part B)", async () => {
-    installFetchMock();
-    render(<App initialGeoJson={MOCK_GEOJSON} initialGridOverlap={MOCK_GRID_OVERLAP} />);
+  it("renders Quan trắc lịch sử tab without any download/export button", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Thành phố Hồ Chí Minh" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Quan trắc lịch sử" }));
 
     await waitFor(() => {
-      expect(screen.getByTestId("grid-scale-svg")).toBeInTheDocument();
+      expect(screen.getByText("Bảng tổng hợp giai đoạn")).toBeInTheDocument();
     });
 
-    const svg = screen.getByTestId("grid-scale-svg");
-    expect(svg.querySelectorAll('rect[data-grid-type="merra2"]').length).toBeGreaterThanOrEqual(1);
-    expect(svg.querySelectorAll('rect[data-grid-type="ceres"]').length).toBeGreaterThanOrEqual(1);
-    expect(svg.querySelector('rect[data-grid-type="ceres"][data-rep="true"]')).not.toBeNull();
-    expect(screen.getByTestId("grid-scale-decorations")).toHaveTextContent("N ↑");
-    expect(screen.getByTestId("grid-scale-decorations")).toHaveTextContent("km");
-
-    const dropdown = screen.getByLabelText(EN.gridScale.provinceSelectAria);
-    fireEvent.change(dropdown, { target: { value: "HANOI" } });
-    expect(dropdown).toHaveValue("HANOI");
-
-    fireEvent.click(screen.getByLabelText(EN.gridScale.showOverlapToggle));
-    const overlapPanel = screen.getByTestId("overlap-breakdown-table");
-    expect(overlapPanel).toBeInTheDocument();
-    expect(overlapPanel.closest(".grid-scale-workspace")).toBeNull();
-    expect(overlapPanel).toHaveTextContent("Representative MERRA-2 cell (meteo input feed)");
-    expect(overlapPanel).toHaveTextContent("Representative CERES cell (radiation input feed)");
-
-    const catalogDetails = screen.getByTestId("variable-catalog-section") as HTMLDetailsElement;
-    expect(catalogDetails.open).toBe(false);
-
-    const panel = screen.getByTestId("grid-scale-panel");
-    expect(panel).toHaveTextContent("Polygon area (from simplified boundary data)");
-    expect(panel).toHaveTextContent("TOA_SW_DWN");
-    expect(panel.textContent).not.toMatch(/\bCLOUD_AMT\b|\bALB\b/);
-  });
-
-  it("renders Tab 2 Part F probe-aware cutoff, scan date empty slots, weekly partial badge & overlay note, and hides ingest card when empty", async () => {
-    installFetchMock();
-    render(<App initialGeoJson={MOCK_GEOJSON} />);
-
-    fireEvent.click(screen.getByRole("button", { name: EN.tabs.data }));
-
-    await waitFor(() => {
-      expect(screen.getByTestId("observations-chart")).toBeInTheDocument();
-    });
-
-    expect(screen.getByText("Finalized cutoff: 30 Sep 2026 (probed 19 Nov 2026)")).toBeInTheDocument();
-    expect(screen.getAllByText("Not yet published (as of the 18 Nov 2026 scan)").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByTestId("latest-ingest-footnote")).toBeInTheDocument();
-    expect(document.body.textContent).not.toMatch(/\btelemetry\b/i);
-
-    fireEvent.click(screen.getByRole("button", { name: EN.dataRetrieval.preset2Years }));
-    await waitFor(() => {
-      expect(screen.getAllByText("Partial period (2/7 days)").length).toBeGreaterThanOrEqual(1);
-    });
-    expect(screen.getByTestId("obs-start-iso")).toHaveTextContent("ISO:");
-    expect(screen.getByTestId("obs-end-iso")).toHaveTextContent("ISO:");
-    const obsSvg = screen.getByTestId("observations-chart");
-    expect(obsSvg.querySelectorAll('circle[data-partial-period="true"]').length).toBe(2);
-    expect(obsSvg.querySelectorAll('path[data-partial-connector="true"]').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByTestId("legend-partial-period")).toHaveTextContent("Partial period (dotted connector");
-    expect(screen.getByText(EN.dataRetrieval.overlayDailyOnlyNote)).toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText(EN.dataRetrieval.locationLabel), { target: { value: "HANOI" } });
-    await waitFor(() => {
-      expect(screen.getByText("No observations have been ingested for this location yet.")).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId("latest-ingest-footnote")).not.toBeInTheDocument();
-  });
-
-  it("renders Round 13 per-cell area labels, Can Tho official-area warning badge, and P-c estimated radiation banner", async () => {
-    const r13Overlap: ProvinceGridOverlapData = {
-      ...MOCK_GRID_OVERLAP,
-      unit_count: 3,
-      units: {
-        ...MOCK_GRID_OVERLAP.units,
-        HCMC: {
-          ...MOCK_GRID_OVERLAP.units.HCMC,
-          official_area_km2: 2095.0,
-          area_rel_diff_pct: 0.28,
-          exceeds_5pct_area_threshold: false,
-          merra2_grid: {
-            ...MOCK_GRID_OVERLAP.units.HCMC.merra2_grid,
-            intersecting_cell_count: 4,
-          },
-          ceres_grid: {
-            ...MOCK_GRID_OVERLAP.units.HCMC.ceres_grid,
-            intersecting_cell_count: 3,
-          },
-        },
-        CAN_THO: {
-          ...MOCK_GRID_OVERLAP.units.HANOI,
-          location_id: "CAN_THO",
-          display_name: "Can Tho",
-          polygon_area_km2: 1826.91,
-          official_area_km2: 1440.4,
-          area_rel_diff_pct: 26.83,
-          exceeds_5pct_area_threshold: true,
-        },
-      },
-    };
-    installFetchMock({
-      predict: {
-        ...MOCK_PREDICT,
-        anchor_date: "2026-11-17",
-        data_as_of: "2026-11-17",
-        lag_days: 4,
-        effective_future_days: 3,
-        is_degraded_input: true,
-        ceres_policy_applied: "P-c_DOY_MEDIAN_11_SOLAR_V1",
-        imputed_variables: ["ALLSKY_SFC_SW_DWN", "CLRSKY_SFC_SW_DWN"],
-      },
-    });
-    render(<App initialGeoJson={MOCK_GEOJSON} initialGridOverlap={r13Overlap} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("estimated-radiation-banner")).toBeInTheDocument();
-    });
-    expect(screen.getByTestId("estimated-radiation-banner")).toHaveTextContent(
-      "Estimated radiation inputs: 2 pending NASA POWER solar variable(s)"
-    );
-    expect(screen.getByTestId("merra-per-cell-sub")).toHaveTextContent("3,796 km² per cell · 4 cells intersect");
-    expect(screen.getByTestId("ceres-per-cell-sub")).toHaveTextContent("12,146 km² per cell · 3 cells intersect");
-    expect(screen.queryByTestId("official-area-warning-badge")).not.toBeInTheDocument();
-
-    const dropdown = screen.getByLabelText(EN.gridScale.provinceSelectAria);
-    fireEvent.change(dropdown, { target: { value: "CAN_THO" } });
-    expect(screen.getByTestId("official-area-warning-badge")).toHaveTextContent(
-      "Simplified polygon differs from official GSO area by +26.8% (official: 1,440.4 km²) — overlap percentages are approximate"
-    );
-  });
-
-  it("renders Round 13-Closeout dynamic top strip, heading, and operational vs retrospective banner branches", async () => {
-    const branch1Predict: PredictResponse = {
-      ...MOCK_PREDICT,
-      anchor_date: "2026-11-17",
-      data_as_of: "2026-11-17",
-      run_date: "2026-11-21",
-      lag_days: 4,
-      effective_future_days: 3,
-      is_degraded_input: true,
-      ceres_policy_applied: "P-c_DOY_MEDIAN_11_SOLAR_V1",
-      imputed_variables: ["ALLSKY_SFC_SW_DWN", "CLRSKY_SFC_SW_DWN"],
-      daily_forecasts: [
-        { target_date: "2026-11-18", horizon_day: 1, status: "past_unverified", observed_mm: null, predictions: { "SC-35": 4.1, "SC-30": 4.2, "SC-31": 4.0, BASELINE_CLIMATOLOGY_DOY: 3.0, BASELINE_PERSISTENCE: 2.0 } },
-        { target_date: "2026-11-19", horizon_day: 2, status: "past_unverified", observed_mm: null, predictions: { "SC-35": 4.5, "SC-30": 4.4, "SC-31": 4.3, BASELINE_CLIMATOLOGY_DOY: 3.0, BASELINE_PERSISTENCE: 2.0 } },
-        { target_date: "2026-11-20", horizon_day: 3, status: "past_unverified", observed_mm: null, predictions: { "SC-35": 5.0, "SC-30": 4.9, "SC-31": 4.8, BASELINE_CLIMATOLOGY_DOY: 3.0, BASELINE_PERSISTENCE: 2.0 } },
-        { target_date: "2026-11-21", horizon_day: 4, status: "today", observed_mm: null, predictions: { "SC-35": 5.2, "SC-30": 5.1, "SC-31": 5.0, BASELINE_CLIMATOLOGY_DOY: 3.0, BASELINE_PERSISTENCE: 2.0 } },
-        { target_date: "2026-11-22", horizon_day: 5, status: "future_forecast", observed_mm: null, predictions: { "SC-35": 4.8, "SC-30": 4.7, "SC-31": 4.6, BASELINE_CLIMATOLOGY_DOY: 3.0, BASELINE_PERSISTENCE: 2.0 } },
-        { target_date: "2026-11-23", horizon_day: 6, status: "future_forecast", observed_mm: null, predictions: { "SC-35": 4.2, "SC-30": 4.1, "SC-31": 4.0, BASELINE_CLIMATOLOGY_DOY: 3.0, BASELINE_PERSISTENCE: 2.0 } },
-        { target_date: "2026-11-24", horizon_day: 7, status: "future_forecast", observed_mm: null, predictions: { "SC-35": 3.9, "SC-30": 3.8, "SC-31": 3.7, BASELINE_CLIMATOLOGY_DOY: 3.0, BASELINE_PERSISTENCE: 2.0 } },
-      ],
-    };
-    installFetchMock({ predict: branch1Predict });
-    const { unmount } = render(<App initialGeoJson={MOCK_GEOJSON} initialGridOverlap={MOCK_GRID_OVERLAP} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("estimated-radiation-banner")).toBeInTheDocument();
-    });
-
-    expect(
-      screen.getByText(
-        "Single location (Ho Chi Minh City) · Operational forecast uses observed meteorology & estimated solar radiation"
-      )
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Forecast issued from data up to 17 Nov 2026 (latest complete meteorology; solar estimated). Today: 21 Nov 2026"
-      )
-    ).toBeInTheDocument();
-    expect(screen.getByTestId("retrospective-banner")).toHaveTextContent(
-      "NASA meteorology lags today by 4 days: 18 Nov 2026–20 Nov 2026 are unverified past, 21 Nov 2026 is operational today, and 22 Nov 2026–24 Nov 2026 are future forecasts (3 future days)."
-    );
-    expect(screen.getByTestId("estimated-radiation-banner")).toBeInTheDocument();
-    unmount();
-
-    const branch2Predict: PredictResponse = {
-      ...MOCK_PREDICT,
-      anchor_date: "2026-08-30",
-      data_as_of: "2026-08-30",
-      run_date: "2026-11-21",
-      lag_days: 83,
-      effective_future_days: 0,
-      is_degraded_input: false,
-      ceres_policy_applied: "NONE",
-      imputed_variables: [],
-    };
-    installFetchMock({ predict: branch2Predict });
-    const { unmount: unmount2 } = render(<App initialGeoJson={MOCK_GEOJSON} initialGridOverlap={MOCK_GRID_OVERLAP} />);
-
-    await waitFor(() => {
-      expect(
-        screen.getByText("Single location (Ho Chi Minh City) · Retrospective archive replay on completed history")
-      ).toBeInTheDocument();
-    });
-    expect(
-      screen.getByText("Forecast issued from data up to 30 Aug 2026 (latest complete input). Today: 21 Nov 2026")
-    ).toBeInTheDocument();
-    expect(screen.getByTestId("retrospective-banner")).toHaveTextContent(
-      "Retrospective replay: latest complete archive input lags today by 83 days, so observed rainfall is shown beside the model line."
-    );
-    expect(screen.queryByTestId("estimated-radiation-banner")).not.toBeInTheDocument();
-    unmount2();
-
-    // Non-degraded operational branch (effective_future_days > 0 && !is_degraded_input)
-    installFetchMock({
-      predict: {
-        ...branch1Predict,
-        is_degraded_input: false,
-        ceres_policy_applied: "NONE",
-        imputed_variables: [],
-      },
-    });
-    render(<App initialGeoJson={MOCK_GEOJSON} initialGridOverlap={MOCK_GRID_OVERLAP} />);
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          "Single location (Ho Chi Minh City) · Operational forecast uses completed meteorology & solar radiation"
-        )
-      ).toBeInTheDocument();
-    });
+    const buttons = screen.getAllByRole("button");
+    for (const btn of buttons) {
+      expect(btn.textContent ?? "").not.toMatch(/export|tải xuống|xuất/i);
+    }
   });
 });
