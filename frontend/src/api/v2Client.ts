@@ -56,6 +56,7 @@ export function fetchMapSnapshotV2(
   metric: MapOverlayMetric,
   model: ForecastModelId,
   provinceId?: number | null,
+  dateOffset = 0,
   signal?: AbortSignal
 ): Promise<MapSnapshotResponse> {
   return fetchJson<MapSnapshotResponse>(
@@ -63,6 +64,7 @@ export function fetchMapSnapshotV2(
       metric,
       model,
       province_id: provinceId ?? undefined,
+      date_offset: dateOffset,
     }),
     signal
   );

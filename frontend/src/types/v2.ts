@@ -4,7 +4,8 @@ export type MapOverlayMetric =
   | "pop_prob"
   | "precipitation_sum"
   | "temperature_2m_max"
-  | "us_aqi_max";
+  | "us_aqi_max"
+  | "wind_speed_10m_max";
 
 export interface HealthV2Response {
   status: string;
@@ -56,6 +57,14 @@ export interface MapMetricValue {
   value: number | null;
   lat: number;
   lon: number;
+  weather_code: number | null;
+  pop_prob: number | null;
+  precipitation_sum: number | null;
+  temperature_2m_min: number | null;
+  temperature_2m_max: number | null;
+  us_aqi_max: number | null;
+  wind_speed_10m_max: number | null;
+  wind_direction_10m_dominant: number | null;
 }
 
 export interface MapColorStop {
@@ -70,9 +79,27 @@ export interface MapSnapshotResponse {
   unit: string;
   model: string;
   date: string;
+  date_offset: number;
+  available_dates: string[];
   color_stops: MapColorStop[];
   provinces: MapMetricValue[];
   wards: MapMetricValue[];
+}
+
+export interface HourlyPointV2 {
+  hour_of_day: number;
+  hour_label: string;
+  date: string;
+  weather_code: number | null;
+  precipitation_probability: number | null;
+  precipitation_mm: number | null;
+  rain_mm: number | null;
+  temperature_c: number | null;
+  relative_humidity_pct: number | null;
+  wind_speed_kmh: number | null;
+  us_aqi: number | null;
+  pm2_5: number | null;
+  uv_index: number | null;
 }
 
 export interface YesterdayWeatherItem {
@@ -127,6 +154,7 @@ export interface ForecastV2Response {
   unit: LocationSearchItem;
   model: ForecastModelId;
   yesterday: YesterdayWeatherItem | null;
+  today_hourly: HourlyPointV2[];
   daily_7d: ForecastDayItem[];
   air_quality_today: AirQualityToday;
   today_highlights: TodayHighlights;
