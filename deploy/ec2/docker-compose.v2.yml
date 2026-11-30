@@ -1,0 +1,28 @@
+services:
+  rainfall-v2-app:
+    image: ghcr.io/${GHCR_OWNER:-bgkhanh}/daily-rainfall-forecasting-system-v2:${V2_IMAGE_TAG:-v2-latest}
+    build:
+      context: ../..
+      dockerfile: Dockerfile.v2
+    env_file:
+      - .env.v2
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - replica_v2_data:/app/replica_data
+    restart: unless-stopped
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v2/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  replica_v2_data:
