@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import importlib
+import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import threading
-from typing import Any, Dict, List, Optional, Sequence
+import time
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from src.v2.db_schema import connect_v2_db, normalize_vi_search
@@ -166,7 +170,61 @@ def wind_deg_to_cardinal_vi(deg: Optional[int]) -> str:
     return dirs[idx]
 
 
+logger = logging.getLogger(__name__)
+
+_SECRET_URL_RE = re.compile(r"(?:libsql|https?)://[^\s\"']+", re.IGNORECASE)
+_SECRET_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b")
+
+
+def _first_env(*keys: str) -> str:
+    for key in keys:
+        val = os.environ.get(key, "").strip()
+        if val:
+            return val
+    return ""
+
+
+def redact_v2_diagnostics(text: Optional[str], extra_secrets: Sequence[str] = ()) -> str:
+    """Scrub Turso URLs, auth tokens, JWTs, and filesystem DB paths from diagnostic text."""
+    if not text:
+        return ""
+    out = str(text)
+    for env_key in (
+        "TURSO_AUTH_TOKEN",
+        "TURSO_READONLY_AUTH_TOKEN",
+        "TURSO_DB_TOKEN",
+        "TURSO_V2_DB_TOKEN",
+        "TURSO_DB_URL",
+        "TURSO_DATABASE_URL",
+        "TURSO_V2_DB_URL",
+        "REPLICA_PATH",
+        "TURSO_REPLICA_PATH",
+        "V2_SQLITE_DB_PATH",
+    ):
+        val = os.environ.get(env_key, "").strip()
+        if len(val) >= 4 and val in out:
+            out = out.replace(val, "[REDACTED]")
+    for sec in extra_secrets:
+        cleaned = (sec or "").strip()
+        if len(cleaned) >= 4 and cleaned in out:
+            out = out.replace(cleaned, "[REDACTED]")
+    out = _SECRET_URL_RE.sub("[REDACTED_URL]", out)
+    out = _SECRET_JWT_RE.sub("[REDACTED_TOKEN]", out)
+    out = out.replace("vn_rainfall_v2.db", "[REDACTED_DB]").replace("/app/replica_data", "[REDACTED_PATH]")
+    return out
+
+
+def resolve_store_mode(explicit_mode: Optional[str] = None) -> Literal["local", "turso_replica"]:
+    """Resolve STORE_MODE ('local' or 'turso_replica'), supporting legacy STORE_BACKEND fallback."""
+    raw = (explicit_mode if explicit_mode is not None else _first_env("STORE_MODE", "STORE_BACKEND")) or "local"
+    mode = raw.strip().lower()
+    if mode not in ("local", "turso_replica"):
+        raise ValueError(f"Unsupported STORE_MODE={raw!r}; expected 'local' or 'turso_replica'.")
+    return mode  # type: ignore[return-value]
+
+
 def resolve_v2_db_path(db_path: Optional[Path] = None) -> Path:
+    """Resolve the local SQLite v2 database path from explicit argument, env, or default."""
     if db_path is not None:
         return Path(db_path).resolve()
     env_p = os.environ.get("V2_SQLITE_DB_PATH", "").strip()
@@ -175,39 +233,262 @@ def resolve_v2_db_path(db_path: Optional[Path] = None) -> Path:
     return DEFAULT_V2_DB_PATH.resolve()
 
 
-class V2WeatherStore:
-    """Thread-safe read-only store facade over local SQLite DDL v4."""
+def resolve_turso_replica_config(
+    *,
+    turso_url: Optional[str] = None,
+    turso_token: Optional[str] = None,
+    replica_path: Optional[Path] = None,
+    sync_interval_seconds: Optional[int] = None,
+) -> Tuple[str, str, Path, int]:
+    """Resolve and validate Turso Embedded Replica settings without exposing secrets."""
+    resolved_url = (turso_url if turso_url is not None else _first_env("TURSO_DB_URL", "TURSO_DATABASE_URL")).strip()
+    resolved_token = (
+        turso_token
+        if turso_token is not None
+        else _first_env("TURSO_AUTH_TOKEN", "TURSO_READONLY_AUTH_TOKEN", "TURSO_DB_TOKEN")
+    ).strip()
+    if not resolved_url or not resolved_token:
+        raise ValueError("STORE_MODE=turso_replica requires TURSO_DB_URL and TURSO_AUTH_TOKEN environment variables.")
 
-    def __init__(self, db_path: Optional[Path] = None) -> None:
-        self.db_path = resolve_v2_db_path(db_path)
+    raw_path = str(replica_path) if replica_path is not None else (_first_env("REPLICA_PATH", "TURSO_REPLICA_PATH") or "/app/replica_data/vn_rainfall_v2.db")
+    if sync_interval_seconds is None:
+        raw_interval = _first_env("SYNC_INTERVAL_SECONDS", "TURSO_SYNC_INTERVAL_SEC") or "1800"
+        parsed_interval = int(raw_interval)
+    else:
+        parsed_interval = int(sync_interval_seconds)
+    return resolved_url, resolved_token, Path(raw_path).resolve(), max(60, parsed_interval)
+
+
+class _LibsqlRow:
+    """Lightweight adapter giving plain libsql tuple rows sqlite3.Row indexing and dict() support."""
+
+    def __init__(self, columns: Tuple[str, ...], values: Sequence[Any]) -> None:
+        self._cols = columns
+        self._values = tuple(values)
+        self._col_map = {col: idx for idx, col in enumerate(columns)}
+
+    def keys(self) -> Tuple[str, ...]:
+        return self._cols
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, (int, slice)):
+            return self._values[key]
+        if isinstance(key, str):
+            idx = self._col_map.get(key)
+            if idx is None:
+                raise KeyError(key)
+            return self._values[idx]
+        raise TypeError(f"Unsupported row index type: {type(key).__name__}")
+
+
+class _LibsqlCursorAdapter:
+    """Wrap a libsql cursor so fetchone()/fetchall() yield _LibsqlRow instances."""
+
+    def __init__(self, cursor: Any) -> None:
+        self._cursor = cursor
+
+    @property
+    def description(self) -> Any:
+        return getattr(self._cursor, "description", None)
+
+    def _columns(self) -> Tuple[str, ...]:
+        desc = self.description or ()
+        return tuple(str(col[0]) for col in desc)
+
+    def _wrap_row(self, raw: Any) -> Any:
+        if raw is None or isinstance(raw, (_LibsqlRow, sqlite3.Row)):
+            return raw
+        cols = self._columns()
+        return _LibsqlRow(cols, raw) if cols else raw
+
+    def _wrap_rows(self, rows: Optional[Sequence[Any]]) -> List[Any]:
+        if not rows:
+            return []
+        cols = self._columns()
+        if not cols:
+            return list(rows)
+        return [
+            r if isinstance(r, (_LibsqlRow, sqlite3.Row)) else _LibsqlRow(cols, r)
+            for r in rows
+        ]
+
+    def fetchone(self) -> Any:
+        return self._wrap_row(self._cursor.fetchone())
+
+    def fetchall(self) -> List[Any]:
+        return self._wrap_rows(self._cursor.fetchall())
+
+    def fetchmany(self, size: Optional[int] = None) -> List[Any]:
+        rows = self._cursor.fetchmany(size) if size is not None else self._cursor.fetchmany()
+        return self._wrap_rows(rows)
+
+
+class _LibsqlConnectionAdapter:
+    """Wrap a libsql connection so execute(), sync(), and close() serialize cleanly under a lock."""
+
+    def __init__(self, conn: Any, lock: Optional[threading.RLock] = None) -> None:
+        self._conn = conn
+        self._lock = lock
+
+    def execute(self, sql: str, parameters: Sequence[Any] = ()) -> _LibsqlCursorAdapter:
+        if self._lock is not None:
+            with self._lock:
+                cur = self._conn.execute(sql, tuple(parameters)) if parameters else self._conn.execute(sql)
+        else:
+            cur = self._conn.execute(sql, tuple(parameters)) if parameters else self._conn.execute(sql)
+        return _LibsqlCursorAdapter(cur)
+
+    def sync(self) -> None:
+        self._conn.sync()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+class V2WeatherStore:
+    """Thread-safe read-only store facade supporting local SQLite and Turso Embedded Replica."""
+
+    def __init__(
+        self,
+        db_path: Optional[Path] = None,
+        *,
+        store_mode: Optional[str] = None,
+        turso_url: Optional[str] = None,
+        turso_token: Optional[str] = None,
+        replica_path: Optional[Path] = None,
+        sync_interval_seconds: Optional[int] = None,
+    ) -> None:
+        self.store_mode: Literal["local", "turso_replica"] = resolve_store_mode(store_mode)
         self._local = threading.local()
-        self._all_conns: List[sqlite3.Connection] = []
+        self._all_conns: List[Any] = []
         self._lock = threading.RLock()
         self._health_cache: Optional[HealthV2Response] = None
+        self._last_sync_at_utc: Optional[str] = None
+        self._sync_stop_event = threading.Event()
+        self._sync_thread: Optional[threading.Thread] = None
+        self._turso_initialized = False
 
-    def _conn(self) -> sqlite3.Connection:
-        conn = getattr(self._local, "conn", None)
-        if conn is None:
-            if not self.db_path.exists():
-                raise FileNotFoundError("V2 weather database file is unavailable.")
-            conn = connect_v2_db(self.db_path, read_only=True)
-            self._local.conn = conn
+        if self.store_mode == "turso_replica":
+            url, token, r_path, interval = resolve_turso_replica_config(
+                turso_url=turso_url,
+                turso_token=turso_token,
+                replica_path=replica_path,
+                sync_interval_seconds=sync_interval_seconds,
+            )
+            self._turso_url = url
+            self._turso_token = token
+            self.db_path = r_path
+            self.sync_interval_seconds: Optional[int] = interval
+            self._turso_conn: Optional[_LibsqlConnectionAdapter] = None
+        else:
+            self._turso_url = ""
+            self._turso_token = ""
+            self.db_path = resolve_v2_db_path(db_path)
+            self.sync_interval_seconds = None
+            self._turso_conn = None
+
+    def _connect_libsql_replica(self) -> _LibsqlConnectionAdapter:
+        """Lazy-import libsql only in turso_replica mode and open an embedded replica connection."""
+        libsql = importlib.import_module("libsql")
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_conn = libsql.connect(
+            str(self.db_path),
+            sync_url=self._turso_url,
+            auth_token=self._turso_token,
+        )
+        return _LibsqlConnectionAdapter(raw_conn, lock=self._lock)
+
+    def sync_replica(self, *, raise_if_missing_disk: bool = False) -> bool:
+        """Synchronize the local embedded replica from Turso; preserve on-disk data on transient errors."""
+        if self.store_mode != "turso_replica":
+            return False
+        t0 = time.perf_counter()
+        with self._lock:
+            try:
+                if self._turso_conn is None:
+                    self._turso_conn = self._connect_libsql_replica()
+                    self._all_conns.append(self._turso_conn)
+                self._turso_conn.sync()
+            except Exception as exc:
+                msg = redact_v2_diagnostics(str(exc), extra_secrets=(self._turso_url, self._turso_token))
+                logger.warning("Turso replica sync failed (serving existing local replica): %s", msg)
+                has_disk = self.db_path.exists() and self.db_path.stat().st_size > 0
+                if raise_if_missing_disk and not has_disk:
+                    raise FileNotFoundError("V2 replica database could not be initialized from remote Turso.") from None
+                return False
+
+            self._last_sync_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self._health_cache = None
+            logger.info("Turso replica synced cleanly in %.2fs.", time.perf_counter() - t0)
+            return True
+
+    def _background_sync_loop(self) -> None:
+        interval = float(self.sync_interval_seconds or 1800)
+        while not self._sync_stop_event.wait(interval):
+            self.sync_replica(raise_if_missing_disk=False)
+
+    def start(self) -> None:
+        """Perform initial Turso embedded-replica sync and launch the background sync daemon thread."""
+        if self.store_mode != "turso_replica":
+            return
+        with self._lock:
+            if self._turso_initialized:
+                return
+            self._sync_stop_event.clear()
+            self.sync_replica(raise_if_missing_disk=True)
+            self._turso_initialized = True
+            if self._sync_thread is None or not self._sync_thread.is_alive():
+                self._sync_thread = threading.Thread(
+                    target=self._background_sync_loop,
+                    name="v2-turso-replica-sync",
+                    daemon=True,
+                )
+                self._sync_thread.start()
+
+    def _conn(self) -> Any:
+        if self.store_mode == "turso_replica":
             with self._lock:
-                self._all_conns.append(conn)
+                if not self._turso_initialized or self._turso_conn is None:
+                    self.start()
+                assert self._turso_conn is not None
+                return self._turso_conn
+
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            return conn
+        if not self.db_path.exists():
+            raise FileNotFoundError("V2 weather database file is unavailable.")
+        conn = connect_v2_db(self.db_path, read_only=True)
+        self._local.conn = conn
+        with self._lock:
+            self._all_conns.append(conn)
         return conn
 
     def close(self) -> None:
+        """Stop background Turso sync thread and close all tracked SQLite/libsql connections."""
+        self._sync_stop_event.set()
+        if self._sync_thread is not None and self._sync_thread.is_alive():
+            self._sync_thread.join(timeout=2.0)
+        self._sync_thread = None
         with self._lock:
             for c in self._all_conns:
                 try:
                     c.close()
-                except sqlite3.Error:
+                except Exception:
                     pass
             self._all_conns.clear()
+            self._turso_conn = None
+            self._turso_initialized = False
         self._health_cache = None
         self._local = threading.local()
 
-    def _unit_by_row(self, row: sqlite3.Row) -> LocationSearchItem:
+    def _unit_by_row(self, row: Any) -> LocationSearchItem:
         return LocationSearchItem(
             unit_id=int(row["unit_id"]),
             code=str(row["code"]),
@@ -221,7 +502,7 @@ class V2WeatherStore:
             is_island=str(row["unit_type"]) == "island",
         )
 
-    def _resolve_today_int(self, conn: sqlite3.Connection, model: str = "ecmwf_ifs") -> int:
+    def _resolve_today_int(self, conn: Any, model: str = "ecmwf_ifs") -> int:
         today_vn = int(datetime.now(VN_TZ).strftime("%Y%m%d"))
         has_today = conn.execute(
             "SELECT 1 FROM forecasts_daily_latest WHERE model_id = ? AND date_int = ? LIMIT 1",
@@ -246,7 +527,13 @@ class V2WeatherStore:
             return self._health_cache
         conn = self._conn()
         with self._lock:
-            integ = str(conn.execute("PRAGMA quick_check(1);").fetchone()[0])
+            try:
+                integ = str(conn.execute("PRAGMA quick_check(1);").fetchone()[0])
+                db_ready = True
+            except (sqlite3.Error, RuntimeError):
+                probe = conn.execute("SELECT 1").fetchone()
+                db_ready = probe is not None and int(probe[0]) == 1
+                integ = "ok" if db_ready else "error"
             u_tot = int(conn.execute("SELECT COUNT(*) FROM admin_units WHERE is_active = 1").fetchone()[0])
             u_prov = int(
                 conn.execute(
@@ -276,9 +563,16 @@ class V2WeatherStore:
                 if sample_aq_cell is not None
                 else (None, None)
             )
+            latest_candidates = [int(v) for v in (h_rng[1], f_rng[1], aq_rng[1]) if v is not None]
+            latest_data_date = _int_to_iso(max(latest_candidates)) if latest_candidates else None
             resp = HealthV2Response(
-                status="healthy" if integ == "ok" else "degraded",
+                status="healthy" if integ == "ok" and db_ready else "degraded",
                 integrity_check=integ,
+                store_mode=self.store_mode,
+                db_ready=db_ready,
+                last_sync_at_utc=self._last_sync_at_utc,
+                sync_interval_seconds=self.sync_interval_seconds,
+                latest_data_date=latest_data_date,
                 admin_units_count=u_tot,
                 provinces_and_islands_count=u_prov,
                 wards_count=u_ward,
@@ -553,7 +847,7 @@ class V2WeatherStore:
             ).fetchone()
             y_stage = "archive"
 
-        ens_by_date: Dict[int, sqlite3.Row] = {}
+        ens_by_date: Dict[int, Any] = {}
         if ens_cid is not None:
             for er in conn.execute(
                 "SELECT * FROM ensemble_daily_latest WHERE cell_id = ? AND date_int BETWEEN ? AND ?",
@@ -575,7 +869,7 @@ class V2WeatherStore:
             )
 
         # Fetch 7-day daily forecasts
-        fc_by_date: Dict[int, sqlite3.Row] = {}
+        fc_by_date: Dict[int, Any] = {}
         if fc_cid is not None:
             for fr in conn.execute(
                 "SELECT * FROM forecasts_daily_latest WHERE model_id = ? AND cell_id = ? AND date_int BETWEEN ? AND ? ORDER BY date_int",
@@ -671,13 +965,13 @@ class V2WeatherStore:
 
     def _load_today_hourly_points(
         self,
-        conn: sqlite3.Connection,
+        conn: Any,
         ecmwf_cid: Optional[int],
         aq_cid: Optional[int],
         fallback_iso: str,
     ) -> List[HourlyPointV2]:
         """Load 24 today hourly points combining ecmwf_ifs weather and cams_global AQI/UV."""
-        wx_hr_map: Dict[int, sqlite3.Row] = {}
+        wx_hr_map: Dict[int, Any] = {}
         if ecmwf_cid is not None:
             for hrow in conn.execute(
                 "SELECT * FROM weather_hourly_today WHERE cell_id = ? ORDER BY hour_of_day",
@@ -685,7 +979,7 @@ class V2WeatherStore:
             ).fetchall():
                 wx_hr_map[int(hrow["hour_of_day"])] = hrow
 
-        aq_hr_map: Dict[int, sqlite3.Row] = {}
+        aq_hr_map: Dict[int, Any] = {}
         if aq_cid is not None:
             for arow in conn.execute(
                 "SELECT * FROM air_quality_hourly_today WHERE cell_id = ? ORDER BY hour_of_day",
@@ -753,7 +1047,7 @@ class V2WeatherStore:
         return deduped
 
     def _get_unit_grid_cells(
-        self, conn: sqlite3.Connection, unit_id: int
+        self, conn: Any, unit_id: int
     ) -> tuple[LocationSearchItem, Dict[str, int]]:
         """Resolve unit metadata and model->cell_id mapping strictly keyed by unit_id."""
         u_row = conn.execute(
@@ -820,7 +1114,7 @@ class V2WeatherStore:
                     if d_i not in by_date:
                         by_date[d_i] = {**dict(fr), "data_stage": "nwp_estimate"}
 
-            aq_by_date: Dict[int, sqlite3.Row] = {}
+            aq_by_date: Dict[int, Any] = {}
             if aq_cid is not None:
                 for ar in conn.execute(
                     "SELECT * FROM air_quality_daily WHERE cell_id = ? AND date_int BETWEEN ? AND ?",

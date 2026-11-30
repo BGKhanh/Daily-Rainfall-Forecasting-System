@@ -1,10 +1,11 @@
-"""Standalone FastAPI v2.0 server backed exclusively by local SQLite DDL v4."""
+"""Standalone FastAPI v2.0 server backed by local SQLite or Turso Embedded Replica (DDL v4.1)."""
 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, FastAPI, HTTPException, Path as ApiPath, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,31 +33,58 @@ def _parse_unit_ids(unit_ids: str) -> list[int]:
     return parsed_ids
 
 
-def create_v2_app(db_path: Optional[Path] = None) -> FastAPI:
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+
+
+def resolve_cors_allow_origins(raw_origins: Optional[str] = None) -> List[str]:
+    """Resolve CORS allowed origins from CORS_ALLOW_ORIGINS / CORS_ALLOWED_ORIGINS, stripping trailing '/'."""
+    raw = raw_origins if raw_origins is not None else (
+        os.environ.get("CORS_ALLOW_ORIGINS", "").strip()
+        or os.environ.get("CORS_ALLOWED_ORIGINS", "").strip()
+    )
+    if not raw:
+        return list(DEFAULT_CORS_ORIGINS)
+    cleaned = [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+    return cleaned or list(DEFAULT_CORS_ORIGINS)
+
+
+def create_v2_app(
+    db_path: Optional[Path] = None,
+    *,
+    store_mode: Optional[str] = None,
+) -> FastAPI:
     """Build isolated Open-Meteo v2.0 FastAPI app (no ML/v1.0 dependencies)."""
-    store = V2WeatherStore(db_path=db_path)
+    store = V2WeatherStore(db_path=db_path, store_mode=store_mode)
 
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI):
         app_instance.state.v2_store = store
+        store.start()
         try:
             yield
         finally:
             store.close()
 
+    is_prod = os.environ.get("APP_ENV", "").strip().lower() == "production"
+    enable_docs = os.environ.get("ENABLE_API_DOCS", "").strip().lower() == "true"
+    show_docs = (not is_prod) or enable_docs
+
     v2_app = FastAPI(
         title="Vietnam Weather & Air Quality Portal v2.0 API",
-        version="2.0.0-local",
+        version="2.0.0",
         lifespan=lifespan,
+        docs_url="/docs" if show_docs else None,
+        redoc_url="/redoc" if show_docs else None,
+        openapi_url="/openapi.json" if show_docs else None,
     )
     v2_app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-            "http://localhost:4173",
-            "http://127.0.0.1:4173",
-        ],
+        allow_origins=resolve_cors_allow_origins(),
         allow_credentials=False,
         allow_methods=["GET"],
         allow_headers=["*"],
@@ -66,10 +94,7 @@ def create_v2_app(db_path: Optional[Path] = None) -> FastAPI:
 
     @router.get("/health", response_model=HealthV2Response)
     def health() -> HealthV2Response:
-        try:
-            return store.get_health()
-        except FileNotFoundError:
-            raise HTTPException(status_code=503, detail="Cơ sở dữ liệu v2.0 cục bộ chưa sẵn sàng.")
+        return store.get_health()
 
     @router.get("/locations/search", response_model=LocationSearchResponse)
     def search_locations(

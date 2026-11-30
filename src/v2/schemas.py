@@ -9,6 +9,11 @@ from pydantic import BaseModel, Field
 class HealthV2Response(BaseModel):
     status: str
     integrity_check: str
+    store_mode: Literal["local", "turso_replica"] = "local"
+    db_ready: bool = True
+    last_sync_at_utc: Optional[str] = None
+    sync_interval_seconds: Optional[int] = None
+    latest_data_date: Optional[str] = None
     admin_units_count: int
     provinces_and_islands_count: int
     wards_count: int
