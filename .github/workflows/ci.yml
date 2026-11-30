@@ -1,23 +1,22 @@
-name: Backend Serving CI
+name: Open-Meteo v2.0 CI & Docker Smoke
 
 on:
   push:
-    branches: ["main", "master", "develop"]
+    branches: ["main", "master", "develop", "feat/v2-open-meteo"]
   pull_request:
-    branches: ["main", "master"]
+    branches: ["main", "master", "feat/v2-open-meteo"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  # Tier 1 CI: Fast stateless verification (~60s) on Ubuntu — Ruff lint, serving API/OpenAPI/column-guard,
-  # timestamp opposing-format checks, and SQLite DDL V3.2 triggers/seed tests. Runs without live DB or NASA calls.
   tier1-ci:
-    name: Tier 1 CI — Ruff Lint, Serving Unit/Golden Parity & SQLite DDL V3 Trigger Tests
+    name: Tier 1 CI — Ruff, Pytest v2, Vitest & Strict Vite Build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          lfs: true
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -30,219 +29,126 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-serving.txt
-          pip install pytest httpx ruff psutil
+          pip install pytest httpx ruff requests numpy
 
-      - name: Ensure hydrated demo_rainfall_vintage.db (LFS fallback)
-        run: |
-          python scripts/mlops/ensure_demo_db.py
+      - name: Run Ruff lint on v2 backend, scripts & tests
+        run: ruff check src/v2 scripts/v2 tests/v2
 
-      - name: Run Ruff lint on serving backend & storage DDL V3
-        run: |
-          ruff check src/api src/config/clock.py src/config/settings.py src/inference src/data/provider.py src/data/vintage_store.py src/data/grid_overlap.py src/data/turso_backend.py src/featurengineering/builder.py scripts/mlops/export_from_registry.py scripts/mlops/run_operational_checks.py scripts/mlops/run_forecast_ledger.py scripts/mlops/ensure_demo_db.py scripts/mlops/automated_pipeline.py scripts/mlops/verify_turso_parity_and_costs.py scripts/mlops/migrate_ledger_v35_audited.py scripts/audit/audit_db_storage_footprint.py research/imputer_benchmark/run_pc_integration_experiment.py tests/serving tests/storage tests/test_pc_solar_imputation_contract.py
+      - name: Run v2 Python unit & integration tests
+        run: python -m pytest --confcutdir=tests/v2 tests/v2/ -v
 
-      - name: Run Tier 1 suite (API OpenAPI/Scores Contract, Clock, Column Guard, 2184-Origin Parity, DDL V3.5, P-c Solar Imputation)
-        env:
-          SERVING_MODEL_SOURCE: local
-          WEATHER_DB_BACKEND: local
-          CI_REQUIRE_PARITY: "1"
-        run: |
-          python -m pytest tests/serving/ tests/storage/ tests/test_pc_solar_imputation_contract.py -v -rs
-
-      - name: Set up Node.js 24 & verify frontend SPA tests + production build
+      - name: Set up Node.js 24 & verify frontend SPA tests + strict build
         uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: "npm"
           cache-dependency-path: "frontend/package-lock.json"
 
-      - name: Run frontend Vitest suite & Vite build
+      - name: Run frontend Vitest suite & strict production Vite build
         working-directory: frontend
+        env:
+          REQUIRE_VITE_API_BASE_URL: "1"
+          VITE_API_BASE_URL: "https://api.example.com"
         run: |
           npm ci
-          npm test
+          npm test -- --run
           npm run build
 
-  # Tier 2 CI: Builds the production Linux container (bundling demo_rainfall_vintage.db), verifies cold-start
-  # Uvicorn boot, /health, /models, /predict (demo DB + lag=3 parity), /scores (122 anchors + Block Bootstrap CI),
-  # and strict VmRSS <= 350 MB memory budget.
   docker-smoke:
-    name: Tier 2 CI — Docker Container Build, Linux Parity & RSS Smoke Check
+    name: Tier 2 CI — Canonical Dockerfile (< 250 MB) & VmRSS (< 120 MiB) Smoke
     runs-on: ubuntu-latest
     needs: tier1-ci
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          lfs: true
 
-      - name: Set up Python 3.12 for LFS fallback check
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: "requirements-serving.txt"
+      - name: Build canonical runtime Docker image
+        run: docker build -f Dockerfile -t ds108-app:ci-smoke .
 
-      - name: Ensure hydrated demo_rainfall_vintage.db before Docker build
+      - name: Verify Docker image size (< 250 MB)
         run: |
-          pip install -r requirements-serving.txt
-          python scripts/mlops/ensure_demo_db.py
+          SIZE_BYTES=$(docker image inspect --format='{{.Size}}' ds108-app:ci-smoke)
+          echo "Built v2 runtime image size: ${SIZE_BYTES} bytes"
+          python3 -c "assert ${SIZE_BYTES} < 250 * 1024 * 1024, f'Image size {SIZE_BYTES} exceeded 250 MB'"
 
-      - name: Build serving Docker image
+      - name: Create minimal DDL v4.1 SQLite fixture DB (no LFS needed)
+        env:
+          PYTHONPATH: .
         run: |
-          docker build -t kgb0630/ds_108:1.8.0-serving .
+          mkdir -p /tmp/v2_ci_db
+          python3 - <<'EOF'
+          from pathlib import Path
+          from src.v2.db_schema import connect_v2_db, init_ddl_v4, normalize_vi_search
 
-      - name: Run container & verify CORS, /locations, /observations (HCMC & HANOI), /health, /models, /predict, /scores, and RSS <= 350 MB
+          db_path = Path("/tmp/v2_ci_db/vn_rainfall_v2.db")
+          conn = connect_v2_db(db_path, read_only=False)
+          try:
+              init_ddl_v4(conn)
+              conn.execute(
+                  "INSERT INTO admin_units VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                  (1, "79", "Thành phố Hồ Chí Minh", normalize_vi_search("Thành phố Hồ Chí Minh"), "province", None, 10.7769, 106.7009, 12.0, "land", 1),
+              )
+              conn.execute(
+                  "INSERT INTO model_grid_cells VALUES (?,?,?,?,?)",
+                  (1, "ecmwf_ifs", 10.79, 106.71, "land"),
+              )
+              conn.execute(
+                  "INSERT INTO forecasts_daily_latest VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  ("ecmwf_ifs", 1, 20261130, 3, 5.0, 5.0, 2.0, 32.0, 25.0, 35.0, 78.0, 14.0, 22.0, 120),
+              )
+              conn.commit()
+              conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+              conn.execute("PRAGMA journal_mode = DELETE;")
+          finally:
+              conn.close()
+          EOF
+
+      - name: Boot container with read-only fixture DB & verify health, CORS, deps and VmRSS < 120 MiB
         run: |
           set -e
-          docker run -d --name ds108-smoke -p 8000:8000 \
-            -e CORS_ALLOWED_ORIGINS="https://daily-rainfall-forecasting-system.22520630.workers.dev/" \
-            kgb0630/ds_108:1.8.0-serving
-          trap "docker rm -f ds108-smoke || true" EXIT
+          docker run -d --name ds108-ci-smoke -p 8000:8000 \
+            -v /tmp/v2_ci_db/vn_rainfall_v2.db:/data/vn_rainfall_v2.db:ro \
+            -e STORE_MODE=local \
+            -e V2_SQLITE_DB_PATH=/data/vn_rainfall_v2.db \
+            -e APP_ENV=production \
+            -e CORS_ALLOW_ORIGINS="https://daily-rainfall-forecasting-system.22520630.workers.dev/" \
+            ds108-app:ci-smoke
+          trap "docker rm -f ds108-ci-smoke || true" EXIT
 
           for i in $(seq 1 30); do
-            if curl -sf http://localhost:8000/health > /tmp/health.json; then
+            if curl -sf http://localhost:8000/api/v2/health > /tmp/health_v2.json; then
               break
             fi
             sleep 1
           done
 
-          cat /tmp/health.json
-          curl -is -H "Origin: https://daily-rainfall-forecasting-system.22520630.workers.dev" http://localhost:8000/health > /tmp/cors_headers.txt
-          curl -sf http://localhost:8000/locations > /tmp/locations.json
-          curl -sf "http://localhost:8000/observations" > /tmp/obs_daily.json
-          curl -sf "http://localhost:8000/observations?location_id=HANOI" > /tmp/obs_hanoi.json
-          curl -sf http://localhost:8000/models > /tmp/models.json
-          curl -sf "http://localhost:8000/scores?eval_split_regime=POST_TEST" > /tmp/scores.json
-          curl -sf "http://localhost:8000/benchmark/leaderboard?limit=3" > /tmp/leaderboard.json
-
-          curl -sf -X POST http://localhost:8000/predict \
-            -H "Content-Type: application/json" \
-            -d '{"province": "TP. Hồ Chí Minh"}' > /tmp/predict_demo.json
-
-          curl -sf -X POST http://localhost:8000/predict \
-            -H "Content-Type: application/json" \
-            -d '{"location_id": "HCMC", "anchor_date": "2026-08-30"}' > /tmp/predict_anchor.json
+          cat /tmp/health_v2.json
+          curl -is -H "Origin: https://daily-rainfall-forecasting-system.22520630.workers.dev" \
+            http://localhost:8000/api/v2/health > /tmp/cors_v2.txt
 
           python3 - <<'EOF'
           import json
-          with open("/tmp/cors_headers.txt", "r", encoding="utf-8") as f:
-              raw_hdrs = f.read()
-          assert "access-control-allow-origin: https://daily-rainfall-forecasting-system.22520630.workers.dev" in raw_hdrs.lower(), raw_hdrs
-
-          with open("/tmp/locations.json", "r", encoding="utf-8") as f:
-              locs = json.load(f)
-          assert locs["db_role"] == "bundled_demo_db", locs
-          assert len(locs["locations"]) == 1 and locs["locations"][0]["location_id"] == "HCMC", locs
-          assert locs["locations"][0]["display_name"] == "Ho Chi Minh City", locs
-
-          with open("/tmp/health.json", "r", encoding="utf-8") as f:
-              health = json.load(f)
+          health = json.load(open("/tmp/health_v2.json", encoding="utf-8"))
           assert health["status"] == "healthy", health
-          assert health["db_role"] == "bundled_demo_db", health
-          assert health["default_complete_anchor_date"] == "2026-11-17", health
-          assert health["data_snapshot_date"] is not None, health
-          assert health["scan_window_start"] is not None and health["scan_window_total_days"] > 0, health
-          assert health["latest_precip_obs_date"] is not None, health
-          assert health["latest_partial_obs_explanation"], health
-          assert health["anchor_range"] == {"min": "2001-02-04", "max": "2026-11-17"}, health
-          assert set(health["data_latency"]["groups"].keys()) == {"METEO_GEOSIT", "RAD_FLASHFLUX", "RAD_CERES_SYN1DEG"}
-          assert health["journal_mode"] == "delete", health
-
-          with open("/tmp/obs_daily.json", "r", encoding="utf-8") as f:
-              obsd = json.load(f)
-          assert obsd["location_id"] == "HCMC" and obsd["has_data"] is True and len(obsd["series"]) == 90, obsd.keys()
-          assert obsd["finality_mode"] == "source_header_transition" and obsd["finality_cutoff_date"] == "2026-09-30"
-          assert len(obsd["forecast_overlay"]) == 7
-
-          with open("/tmp/obs_hanoi.json", "r", encoding="utf-8") as f:
-              obsh = json.load(f)
-          assert obsh["location_id"] == "HANOI" and obsh["has_data"] is False
-
-          with open("/tmp/models.json", "r", encoding="utf-8") as f:
-              models = json.load(f)
-          assert "demo_rainfall_vintage.db" in models["sha256_checksums"], models["sha256_checksums"]
-          assert "baseline_persistence" in models["models"] and "baseline_climatology_doy" in models["models"]
-
-          with open("/tmp/scores.json", "r", encoding="utf-8") as f:
-              scores = json.load(f)
-          assert scores["n_origins"] == 122, scores
-          assert scores["n_forecasts_per_model"] == 854, scores
-          assert scores["block_bootstrap"]["block_length"] == 7, scores["block_bootstrap"]
-          assert scores["block_bootstrap"]["n_blocks"] == 18, scores["block_bootstrap"]
-          assert {"SC-35 - SC-31", "SC-35 - SC-30", "SC-30 - SC-31"}.issubset(scores["pairwise_delta_mae_ci"].keys())
-          assert scores["pairwise_delta_mae_ci"]["SC-30 - SC-31"]["decision_label"] == "Borderline, not adjusted for multiple comparisons"
-          assert set(scores["block_length_sensitivity"].keys()) == {"7", "14", "21"}
-          assert len(scores["methodological_notes"]) == 3
-
-          with open("/tmp/leaderboard.json", "r", encoding="utf-8") as f:
-              lb = json.load(f)
-          assert "test_set_exposure_note" in lb and "config_note" in lb
-
-          with open("/tmp/predict_demo.json", "r", encoding="utf-8") as f:
-              pdemo = json.load(f)
-          assert pdemo["history_backend"] == "sqlite", pdemo
-          assert pdemo["anchor_date"] == "2026-11-17", pdemo
-          assert pdemo["anchor_split_regime"] == "POST_TEST", pdemo
-          assert pdemo["run_timezone"] == "Asia/Ho_Chi_Minh", pdemo
-          assert pdemo["is_degraded_input"] is True, pdemo
-          assert pdemo["ceres_policy_applied"] == "P-c_DOY_MEDIAN_11_SOLAR_V1", pdemo
-          assert len(pdemo["daily_forecasts"]) == 7
-
-          with open("/tmp/predict_anchor.json", "r", encoding="utf-8") as f:
-              panchor = json.load(f)
-          preds = panchor["serving_model"]["predictions_7d_mm"]
-          assert len(preds) == 7 and all(p >= 0.0 for p in preds), preds
-          print("Docker smoke verified (CORS, /locations, /health, /models, /scores, /benchmark/leaderboard, /predict):", preds)
+          assert health["store_mode"] == "local", health
+          assert health["db_ready"] is True, health
+          hdrs = open("/tmp/cors_v2.txt", encoding="utf-8").read().lower()
+          assert "access-control-allow-origin: https://daily-rainfall-forecasting-system.22520630.workers.dev\r\n" in hdrs or \
+                 "access-control-allow-origin: https://daily-rainfall-forecasting-system.22520630.workers.dev\n" in hdrs, hdrs
           EOF
 
-          if docker exec ds108-smoke sh -c "command -v node >/dev/null 2>&1"; then
+          docker exec ds108-ci-smoke python3 -c "import fastapi, uvicorn, libsql; print('libsql ok:', libsql.__name__)"
+          if docker exec ds108-ci-smoke sh -c "command -v node >/dev/null 2>&1"; then
             echo "ERROR: node binary leaked into runtime image!"
             exit 1
           fi
+          docker exec ds108-ci-smoke python3 -c "
+          import importlib.util
+          for forbidden in ('lightgbm', 'xgboost', 'pandas', 'numpy', 'sklearn', 'mlflow'):
+              assert importlib.util.find_spec(forbidden) is None, f'Forbidden pkg {forbidden}'
+          "
 
-          RSS_KB=$(docker exec ds108-smoke python3 -c "import os; print(sum(int(line.split()[1]) for line in open('/proc/1/status') if line.startswith('VmRSS:')))")
-          RSS_MB=$(python3 -c "print(round(${RSS_KB} / 1024.0, 2))")
-          echo "Container Uvicorn VmRSS = ${RSS_MB} MB"
-          python3 -c "assert ${RSS_MB} <= 350.0, f'RSS {RSS_MB} MB exceeded 350 MB limit'"
-
-  registry-verify:
-    name: DagsHub MLflow Registry Checksum Audit (Optional)
-    runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Verify DagsHub token secret availability
-        id: check_secret
-        env:
-          DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_USER_TOKEN }}
-        run: |
-          if [ -n "$DAGSHUB_TOKEN" ]; then
-            echo "has_secret=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_secret=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping MLflow Registry audit: DAGSHUB_USER_TOKEN secret not configured."
-          fi
-
-      - name: Set up Python 3.12
-        if: steps.check_secret.outputs.has_secret == 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install MLflow verification dependencies
-        if: steps.check_secret.outputs.has_secret == 'true'
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-serving.txt mlflow==3.18.0
-
-      - name: Audit Registry Aliases & SHA-256 Digests
-        if: steps.check_secret.outputs.has_secret == 'true'
-        env:
-          MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI || 'https://dagshub.com/BGKhanh/Daily-Rainfall-Forecasting-System.mlflow' }}
-          MLFLOW_TRACKING_USERNAME: ${{ vars.MLFLOW_TRACKING_USERNAME || 'BGKhanh' }}
-          MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_USER_TOKEN }}
-        run: |
-          python scripts/mlops/export_from_registry.py --verify-only
-
+          RSS_KB=$(docker exec ds108-ci-smoke python3 -c "print(sum(int(line.split()[1]) for line in open('/proc/1/status') if line.startswith('VmRSS:')))")
+          RSS_MIB=$(python3 -c "print(round(${RSS_KB} / 1024.0, 2))")
+          echo "Container Uvicorn VmRSS = ${RSS_MIB} MiB"
+          python3 -c "assert ${RSS_MIB} < 120.0, f'VmRSS {RSS_MIB} MiB exceeded 120 MiB budget'"

@@ -131,8 +131,7 @@ celerybeat.pid
 .env
 .env.*
 !.env.example
-!.env.serving.example
-!.env.ingest.example
+!deploy/ec2/.env.prod.example
 !frontend/.env.example
 *.pem
 *.key
@@ -203,64 +202,29 @@ cython_debug/
 
 .vscode/
 # =============================================================================
-# EXCLUSIONS FOR RAW CODE ONLY REPO
+# EXCLUSIONS FOR CLEAN REPO (INTERNAL ARTIFACTS, RESEARCH, DATA, REPORTS, DOCS)
 # =============================================================================
 
-# Reports directory (all generated JSON, CSV reports except test_benchmark, storage_audit, and Round 12 screenshots)
-reports/*
-!reports/test_benchmark/
-!reports/test_benchmark/**
-!reports/storage_audit/
-reports/storage_audit/*
-!reports/storage_audit/province_area_official_comparison_65.json
-!reports/storage_audit/turso_parity_and_cost_report.json
-!reports/storage_audit/turso_python_client_wheel_logs.json
-!reports/storage_audit/SUMMARY_ROUND12.md
-!reports/storage_audit/SUMMARY_ROUND13.md
-!reports/storage_audit/SUMMARY_ROUND13_CLOSEOUT.md
-!reports/storage_audit/SUMMARY_ROUND14.md
-!reports/storage_audit/SUMMARY_ROUND15.md
-!reports/storage_audit/immutable_ledger_migration_proof_v35.json
-!reports/storage_audit/db_storage_footprint_audit_r13_closeout.json
-!reports/ui_screenshots/
-reports/ui_screenshots/*
-!reports/ui_screenshots/r12_*.png
-!reports/ui_screenshots/r13_*.png
+artifacts/
+research/
+data/
+reports/
+docs/
 
 # Office documents & texts
 *.docx
 *.doc
 EDA.txt
 
-# Processed datasets and binary predictions (allow canonical Test parity NPZ for CI)
-data/processed/*
-!data/processed/results/
-data/processed/results/*
-!data/processed/results/ml_tweedie_test_forecasts.npz
 *.npz
-!data/processed/results/ml_tweedie_test_forecasts.npz
 
-# Internal scripts, tests, scratch & specs (keep minimal serving + storage tests & MLOps registry/check scripts for CI)
+# Keep strictly v2.0 tests and scripts tracked; ignore legacy v1.0 & internal suites
 tests/*
-!tests/conftest.py
-!tests/serving/
-!tests/serving/**
-!tests/storage/
-!tests/storage/**
-!tests/test_pc_solar_imputation_contract.py
+!tests/v2/
+!tests/v2/**
 scripts/*
-!scripts/audit/
-scripts/audit/*
-!scripts/audit/probe_nasa_header_sources.py
-!scripts/audit/audit_db_storage_footprint.py
-!scripts/data/
-scripts/data/*
-!scripts/data/ingest_nasa_vintage.py
-!scripts/data/probe_variable_grids.py
-!scripts/data/compute_province_grid_overlap.py
-!scripts/data/audit_province_areas_65.py
-!scripts/mlops/
-!scripts/mlops/**
+!scripts/v2/
+!scripts/v2/**
 **/__pycache__/
 scratch/**
 tasks/**
@@ -269,16 +233,15 @@ lightning_logs/**
 .uv_cache/**
 mlruns/**
 *.db
-!artifacts/models/demo_rainfall_vintage.db
 *.db-wal
 *.db-shm
 *.db-journal
 *.sqlite
 *.sqlite3
 *.sqlite-*
-data/vintage/**
 archive/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 docker_reports/
+deploy/ec2/RUNBOOK.md

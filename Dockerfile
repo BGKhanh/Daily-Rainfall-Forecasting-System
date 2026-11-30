@@ -1,4 +1,4 @@
-# Pure Python 3.12 CPU serving image (decoupled from Cloudflare Workers frontend SPA)
+# Minimal non-root Python 3.12 runtime image for Open-Meteo v2.0 FastAPI serving
 FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -6,35 +6,31 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install minimal runtime system dependencies (OpenMP for LightGBM/XGBoost and curl for healthcheck)
+# Install curl only for Docker HEALTHCHECK and purge apt cache cleanly
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgomp1 \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Install pinned pure-serving Python dependencies
+# Install minimal pinned runtime dependencies (includes prebuilt libsql wheel)
 COPY requirements-serving.txt .
-RUN pip install --no-cache-dir -r requirements-serving.txt
+RUN pip install --no-cache-dir -r requirements-serving.txt && \
+    python -c "import fastapi, uvicorn, libsql"
 
-# Create non-root runtime user and writable volume directory for Turso SQLite replica
+# Create non-root runtime user and persistent directory for Turso embedded replica
 RUN groupadd --gid 10001 appuser && \
     useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin appuser && \
-    mkdir -p /var/lib/rainfall && \
-    chown appuser:appuser /var/lib/rainfall
+    mkdir -p /app/replica_data && \
+    chown appuser:appuser /app/replica_data
 
-# Copy minimal runtime source code, configuration, model artifacts, and benchmark leaderboard
-COPY --chown=appuser:appuser src/ /app/src/
-COPY --chown=appuser:appuser config/ /app/config/
-COPY --chown=appuser:appuser artifacts/models/ /app/artifacts/models/
-RUN test "$(wc -c < /app/artifacts/models/demo_rainfall_vintage.db)" -gt 102400 || \
-    (echo "ERROR: demo_rainfall_vintage.db appears to be an unhydrated Git LFS pointer; pull LFS or run ensure_demo_db.py before docker build." >&2 && exit 1)
-COPY --chown=appuser:appuser reports/test_benchmark/ /app/reports/test_benchmark/
+# Copy strictly src/v2/ and create an empty src/__init__.py (zero v1.0/ML code or artifacts)
+RUN mkdir -p /app/src && touch /app/src/__init__.py && chown appuser:appuser /app/src/__init__.py
+COPY --chown=appuser:appuser src/v2/ /app/src/v2/
 
 USER appuser
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:8000/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD curl -f http://localhost:8000/api/v2/health || exit 1
 
-CMD ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+CMD ["uvicorn", "src.v2.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]

@@ -1,0 +1,70 @@
+name: Build & Push Canonical Serving Image to GHCR
+
+on:
+  push:
+    branches: ["main", "feat/v2-open-meteo"]
+    paths:
+      - "src/v2/**"
+      - "Dockerfile"
+      - "requirements-serving.txt"
+      - ".github/workflows/build-image.yml"
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: "Semantic version tag to publish (default 2.0.0)"
+        required: false
+        default: "2.0.0"
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-image:
+    name: Build Dockerfile, Verify < 250 MB & Push to GHCR
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve canonical GHCR image & semantic tags
+        id: meta
+        env:
+          INPUT_VERSION_TAG: ${{ inputs.version_tag }}
+        run: |
+          REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          VERSION_TAG="${INPUT_VERSION_TAG:-2.0.0}"
+          echo "image=ghcr.io/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "version_tag=${VERSION_TAG}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Build canonical v2.0 runtime Docker image
+        run: |
+          docker build -f Dockerfile \
+            -t "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version_tag }}" \
+            -t "${{ steps.meta.outputs.image }}:latest" \
+            -t "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha_tag }}" \
+            .
+
+      - name: Verify image size (< 250 MB)
+        run: |
+          SIZE_BYTES=$(docker image inspect --format='{{.Size}}' "${{ steps.meta.outputs.image }}:latest")
+          echo "Built image size: ${SIZE_BYTES} bytes"
+          python3 -c "assert ${SIZE_BYTES} < 250 * 1024 * 1024, f'Image size {SIZE_BYTES} exceeded 250 MB budget'"
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push semantic, latest & sha tags to GHCR
+        if: github.event_name != 'pull_request'
+        run: |
+          docker push "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version_tag }}"
+          docker push "${{ steps.meta.outputs.image }}:latest"
+          docker push "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha_tag }}"

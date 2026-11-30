@@ -1,19 +1,19 @@
 services:
   app:
-    image: kgb0630/ds_108:${IMAGE_TAG:-1.8.0-serving}
+    image: ghcr.io/${GHCR_OWNER:-bgkhanh}/daily-rainfall-forecasting-system:${IMAGE_TAG:-2.0.0}
     env_file:
-      - .env.serving
+      - .env.prod
     expose:
       - "8000"
     volumes:
-      - replica_data:/var/lib/rainfall
+      - replica_data:/app/replica_data
     restart: unless-stopped
-    mem_limit: 512m
+    mem_limit: 256m
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v2/health"]
       interval: 30s
       timeout: 5s
-      start_period: 15s
+      start_period: 20s
       retries: 3
     logging:
       driver: json-file

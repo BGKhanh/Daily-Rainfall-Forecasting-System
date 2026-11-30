@@ -1,13 +1,6 @@
-# Exact dependencies for DS108 Rainfall Forecasting Serving Engine (FastAPI / Uvicorn / Pure Inference)
-# Verified from active conda environment (Python 3.12)
-numpy==2.5.2
-pandas==2.3.3
-scikit-learn==1.9.1
-xgboost-cpu==3.4.1
-lightgbm==4.7.0
-joblib==1.6.0
-pydantic==2.13.5
-requests==2.34.2
+# Minimal runtime dependencies for Open-Meteo v2.0 FastAPI backend (ZERO ML/pandas/numpy packages)
 fastapi==0.162.4
 uvicorn==0.54.0
+pydantic==2.13.5
+libsql==0.1.11
 tzdata==2026.4

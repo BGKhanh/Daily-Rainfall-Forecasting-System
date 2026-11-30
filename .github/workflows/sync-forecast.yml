@@ -1,0 +1,66 @@
+name: Open-Meteo v2.0 Sync Forecast, Ensemble, AQ & Today Hourly
+
+on:
+  schedule:
+    # 17:15 UTC = 00:15 Asia/Ho_Chi_Minh (flips today_hourly shortly after midnight)
+    # 01:30 UTC = 08:30 Asia/Ho_Chi_Minh (morning forecast & AQ refresh)
+    - cron: "15 17 * * *"
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate CLI/batch plan without hitting public APIs or writing Turso"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ds108-v2-sync-forecast
+  cancel-in-progress: false
+
+jobs:
+  sync-forecast:
+    name: Open-Meteo v2.0 Forecast + Ensemble + AQ + 24h Hourly UPSERT
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Isolated v2.0 Turso database secrets (NEVER reuse v1.0 TURSO_DB_URL / TURSO_DB_TOKEN)
+      TURSO_DB_URL: ${{ secrets.TURSO_V2_DB_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_V2_DB_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install minimal sync dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests==2.34.2 numpy==2.5.2 tzdata==2026.4
+
+      - name: Check Turso v2.0 secret configuration
+        id: ctx
+        run: |
+          if [ -n "${TURSO_DB_URL}" ] && [ -n "${TURSO_AUTH_TOKEN}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "TURSO_V2_DB_URL / TURSO_V2_DB_TOKEN not configured; skipping remote Turso sync cleanly."
+          fi
+
+      - name: Run Open-Meteo v2.0 forecast sync
+        if: steps.ctx.outputs.ready == 'true'
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            python scripts/v2/sync_turso_production.py --mode forecast --dry-run
+          else
+            python scripts/v2/sync_turso_production.py --mode forecast
+          fi
