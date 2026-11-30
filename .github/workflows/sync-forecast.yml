@@ -1,13 +1,15 @@
-name: v2.0 Sync ERA5 14-Day Archive Window to Turso
+name: Open-Meteo v2.0 Sync Forecast, Ensemble, AQ & Today Hourly
 
 on:
   schedule:
-    # 04:00 UTC = 11:00 Asia/Ho_Chi_Minh daily archive finality roll (today-20d .. today-7d)
-    - cron: "0 4 * * *"
+    # 17:15 UTC = 00:15 Asia/Ho_Chi_Minh (flips today_hourly shortly after midnight)
+    # 01:30 UTC = 08:30 Asia/Ho_Chi_Minh (morning forecast & AQ refresh)
+    - cron: "15 17 * * *"
+    - cron: "30 1 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Validate archive batch plan without calling Open-Meteo or writing Turso"
+        description: "Validate CLI/batch plan without hitting public APIs or writing Turso"
         required: false
         default: false
         type: boolean
@@ -16,12 +18,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ds108-v2-sync-archive
+  group: ds108-v2-sync-forecast
   cancel-in-progress: false
 
 jobs:
-  sync-v2-archive:
-    name: Open-Meteo v2.0 ERA5 14-Day Archive UPSERT
+  sync-forecast:
+    name: Open-Meteo v2.0 Forecast + Ensemble + AQ + 24h Hourly UPSERT
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -37,28 +39,28 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install minimal v2 sync dependencies
+      - name: Install minimal sync dependencies
         run: |
           python -m pip install --upgrade pip
           pip install requests==2.34.2 numpy==2.5.2 tzdata==2026.4
 
-      - name: Check v2.0 Turso secret configuration
+      - name: Check Turso v2.0 secret configuration
         id: ctx
         run: |
           if [ -n "${TURSO_DB_URL}" ] && [ -n "${TURSO_AUTH_TOKEN}" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "TURSO_V2_DB_URL / TURSO_V2_DB_TOKEN not configured; skipping remote archive sync cleanly."
+            echo "TURSO_V2_DB_URL / TURSO_V2_DB_TOKEN not configured; skipping remote Turso sync cleanly."
           fi
 
-      - name: Run Open-Meteo v2.0 archive sync
+      - name: Run Open-Meteo v2.0 forecast sync
         if: steps.ctx.outputs.ready == 'true'
         env:
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           if [ "$INPUT_DRY_RUN" = "true" ]; then
-            python scripts/v2/sync_turso_production.py --mode archive --dry-run
+            python scripts/v2/sync_turso_production.py --mode forecast --dry-run
           else
-            python scripts/v2/sync_turso_production.py --mode archive
+            python scripts/v2/sync_turso_production.py --mode forecast
           fi
