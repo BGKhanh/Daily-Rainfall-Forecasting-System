@@ -131,9 +131,7 @@ celerybeat.pid
 .env
 .env.*
 !.env.example
-!.env.serving.example
-!.env.ingest.example
-!deploy/ec2/.env.v2.example
+!deploy/ec2/.env.prod.example
 !frontend/.env.example
 *.pem
 *.key
@@ -230,6 +228,7 @@ reports/v2_local/*
 !reports/v2_local/SUMMARY_V2_WAVE_B1.md
 !reports/v2_local/SUMMARY_V2_WAVE_B2.md
 !reports/v2_local/SUMMARY_V2_WAVE_C.md
+!reports/v2_local/SUMMARY_V2_WAVE_C1.md
 !reports/ui_screenshots/
 reports/ui_screenshots/*
 !reports/ui_screenshots/r12_*.png

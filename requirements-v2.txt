@@ -1,6 +1,0 @@
-# Minimal runtime dependencies for Open-Meteo v2.0 FastAPI backend (ZERO ML/pandas/numpy packages)
-fastapi==0.162.4
-uvicorn==0.54.0
-pydantic==2.13.5
-libsql==0.1.11
-tzdata==2026.4

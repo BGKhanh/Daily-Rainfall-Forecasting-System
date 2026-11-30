@@ -1,3 +1,4 @@
+# Caddy TLS reverse proxy for /opt/rainfall-app (keep `reverse_proxy app:8000` unchanged)
 {$BACKEND_DOMAIN} {
     encode zstd gzip
 
