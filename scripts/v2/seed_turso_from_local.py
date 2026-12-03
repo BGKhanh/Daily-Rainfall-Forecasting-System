@@ -86,27 +86,15 @@ def _load_dotenv_map(env_path: Path) -> Dict[str, str]:
     return out
 
 
-def _pick_first_nonempty(mapping: Dict[str, str], keys: Sequence[str]) -> str:
-    for key in keys:
-        val = (mapping.get(key) or "").strip()
-        if val:
-            return val
-    return ""
-
-
 def resolve_seed_credentials(env_file: Optional[Path] = None) -> Tuple[str, str]:
-    """Resolve Turso v2 DB URL and RW token with `os.environ` precedence over `.env`."""
-    url_keys = ("TURSO_V2_DB_URL", "TURSO_DB_URL")
-    tok_keys = ("TURSO_V2_DB_TOKEN", "TURSO_V2_RW_TOKEN", "TURSO_AUTH_TOKEN")
-
+    """Resolve Turso DB URL and RW token with `os.environ` precedence over `.env`."""
     dotenv = _load_dotenv_map(env_file) if env_file is not None else {}
-    env_dict = dict(os.environ)
 
-    turso_url = _pick_first_nonempty(env_dict, url_keys) or _pick_first_nonempty(dotenv, url_keys)
-    rw_token = _pick_first_nonempty(env_dict, tok_keys) or _pick_first_nonempty(dotenv, tok_keys)
+    turso_url = os.environ.get("TURSO_DB_URL", "").strip() or (dotenv.get("TURSO_DB_URL") or "").strip()
+    rw_token = os.environ.get("TURSO_RW_TOKEN", "").strip() or (dotenv.get("TURSO_RW_TOKEN") or "").strip()
     if not turso_url or not rw_token:
         raise ValueError(
-            "Missing Turso v2.0 credentials (set TURSO_V2_DB_URL / TURSO_V2_DB_TOKEN in environment or .env)."
+            "Missing Turso v2.0 credentials (set TURSO_DB_URL / TURSO_RW_TOKEN in environment or .env)."
         )
     return turso_url, rw_token
 

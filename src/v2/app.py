@@ -42,11 +42,8 @@ DEFAULT_CORS_ORIGINS = [
 
 
 def resolve_cors_allow_origins(raw_origins: Optional[str] = None) -> List[str]:
-    """Resolve CORS allowed origins from CORS_ALLOW_ORIGINS / CORS_ALLOWED_ORIGINS, stripping trailing '/'."""
-    raw = raw_origins if raw_origins is not None else (
-        os.environ.get("CORS_ALLOW_ORIGINS", "").strip()
-        or os.environ.get("CORS_ALLOWED_ORIGINS", "").strip()
-    )
+    """Resolve CORS allowed origins from CORS_ALLOW_ORIGINS, stripping trailing '/'."""
+    raw = raw_origins if raw_origins is not None else os.environ.get("CORS_ALLOW_ORIGINS", "").strip()
     if not raw:
         return list(DEFAULT_CORS_ORIGINS)
     cleaned = [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]

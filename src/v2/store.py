@@ -39,6 +39,7 @@ from src.v2.schemas import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_V2_DB_PATH = REPO_ROOT / "data" / "v2_local" / "vn_rainfall_v2.db"
+DEFAULT_SYNC_INTERVAL_SECONDS = 3600
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 
 MAP_METRIC_CONFIG: Dict[str, Dict[str, Any]] = {
@@ -176,30 +177,17 @@ _SECRET_URL_RE = re.compile(r"(?:libsql|https?)://[^\s\"']+", re.IGNORECASE)
 _SECRET_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b")
 
 
-def _first_env(*keys: str) -> str:
-    for key in keys:
-        val = os.environ.get(key, "").strip()
-        if val:
-            return val
-    return ""
-
-
 def redact_v2_diagnostics(text: Optional[str], extra_secrets: Sequence[str] = ()) -> str:
     """Scrub Turso URLs, auth tokens, JWTs, and filesystem DB paths from diagnostic text."""
     if not text:
         return ""
     out = str(text)
     for env_key in (
-        "TURSO_AUTH_TOKEN",
-        "TURSO_READONLY_AUTH_TOKEN",
-        "TURSO_DB_TOKEN",
-        "TURSO_V2_DB_TOKEN",
+        "TURSO_RO_TOKEN",
+        "TURSO_RW_TOKEN",
         "TURSO_DB_URL",
-        "TURSO_DATABASE_URL",
-        "TURSO_V2_DB_URL",
         "REPLICA_PATH",
-        "TURSO_REPLICA_PATH",
-        "V2_SQLITE_DB_PATH",
+        "SQLITE_DB_PATH",
     ):
         val = os.environ.get(env_key, "").strip()
         if len(val) >= 4 and val in out:
@@ -215,8 +203,8 @@ def redact_v2_diagnostics(text: Optional[str], extra_secrets: Sequence[str] = ()
 
 
 def resolve_store_mode(explicit_mode: Optional[str] = None) -> Literal["local", "turso_replica"]:
-    """Resolve STORE_MODE ('local' or 'turso_replica'), supporting legacy STORE_BACKEND fallback."""
-    raw = (explicit_mode if explicit_mode is not None else _first_env("STORE_MODE", "STORE_BACKEND")) or "local"
+    """Resolve STORE_MODE ('local' or 'turso_replica')."""
+    raw = (explicit_mode if explicit_mode is not None else os.environ.get("STORE_MODE", "")) or "local"
     mode = raw.strip().lower()
     if mode not in ("local", "turso_replica"):
         raise ValueError(f"Unsupported STORE_MODE={raw!r}; expected 'local' or 'turso_replica'.")
@@ -224,10 +212,10 @@ def resolve_store_mode(explicit_mode: Optional[str] = None) -> Literal["local", 
 
 
 def resolve_v2_db_path(db_path: Optional[Path] = None) -> Path:
-    """Resolve the local SQLite v2 database path from explicit argument, env, or default."""
+    """Resolve the local SQLite v2 database path from explicit argument, SQLITE_DB_PATH, or default."""
     if db_path is not None:
         return Path(db_path).resolve()
-    env_p = os.environ.get("V2_SQLITE_DB_PATH", "").strip()
+    env_p = os.environ.get("SQLITE_DB_PATH", "").strip()
     if env_p:
         return Path(env_p).resolve()
     return DEFAULT_V2_DB_PATH.resolve()
@@ -241,18 +229,18 @@ def resolve_turso_replica_config(
     sync_interval_seconds: Optional[int] = None,
 ) -> Tuple[str, str, Path, int]:
     """Resolve and validate Turso Embedded Replica settings without exposing secrets."""
-    resolved_url = (turso_url if turso_url is not None else _first_env("TURSO_DB_URL", "TURSO_DATABASE_URL")).strip()
-    resolved_token = (
-        turso_token
-        if turso_token is not None
-        else _first_env("TURSO_AUTH_TOKEN", "TURSO_READONLY_AUTH_TOKEN", "TURSO_DB_TOKEN")
-    ).strip()
+    resolved_url = (turso_url if turso_url is not None else os.environ.get("TURSO_DB_URL", "")).strip()
+    resolved_token = (turso_token if turso_token is not None else os.environ.get("TURSO_RO_TOKEN", "")).strip()
     if not resolved_url or not resolved_token:
-        raise ValueError("STORE_MODE=turso_replica requires TURSO_DB_URL and TURSO_AUTH_TOKEN environment variables.")
+        raise ValueError("STORE_MODE=turso_replica requires TURSO_DB_URL and TURSO_RO_TOKEN environment variables.")
 
-    raw_path = str(replica_path) if replica_path is not None else (_first_env("REPLICA_PATH", "TURSO_REPLICA_PATH") or "/app/replica_data/vn_rainfall_v2.db")
+    raw_path = (
+        str(replica_path)
+        if replica_path is not None
+        else (os.environ.get("REPLICA_PATH", "").strip() or "/app/replica_data/vn_rainfall_v2.db")
+    )
     if sync_interval_seconds is None:
-        raw_interval = _first_env("SYNC_INTERVAL_SECONDS", "TURSO_SYNC_INTERVAL_SEC") or "1800"
+        raw_interval = os.environ.get("SYNC_INTERVAL_SECONDS", "").strip() or str(DEFAULT_SYNC_INTERVAL_SECONDS)
         parsed_interval = int(raw_interval)
     else:
         parsed_interval = int(sync_interval_seconds)
@@ -429,7 +417,7 @@ class V2WeatherStore:
             return True
 
     def _background_sync_loop(self) -> None:
-        interval = float(self.sync_interval_seconds or 1800)
+        interval = float(self.sync_interval_seconds or DEFAULT_SYNC_INTERVAL_SECONDS)
         while not self._sync_stop_event.wait(interval):
             self.sync_replica(raise_if_missing_disk=False)
 
@@ -522,18 +510,25 @@ class V2WeatherStore:
         cand = max(mn_dt, mx_dt - timedelta(days=6))
         return int(cand.strftime("%Y%m%d"))
 
+    @staticmethod
+    def _probe_local_health(conn: Any) -> Tuple[str, bool]:
+        probe = conn.execute("SELECT 1").fetchone()
+        db_ready = probe is not None and int(probe[0]) == 1
+        return ("ok" if db_ready else "error"), db_ready
+
     def get_health(self) -> HealthV2Response:
         if self._health_cache is not None:
             return self._health_cache
         conn = self._conn()
         with self._lock:
-            try:
-                integ = str(conn.execute("PRAGMA quick_check(1);").fetchone()[0])
-                db_ready = True
-            except (sqlite3.Error, RuntimeError):
-                probe = conn.execute("SELECT 1").fetchone()
-                db_ready = probe is not None and int(probe[0]) == 1
-                integ = "ok" if db_ready else "error"
+            if self.store_mode == "turso_replica":
+                integ, db_ready = self._probe_local_health(conn)
+            else:
+                try:
+                    integ = str(conn.execute("PRAGMA quick_check(1);").fetchone()[0])
+                    db_ready = True
+                except (sqlite3.Error, RuntimeError):
+                    integ, db_ready = self._probe_local_health(conn)
             u_tot = int(conn.execute("SELECT COUNT(*) FROM admin_units WHERE is_active = 1").fetchone()[0])
             u_prov = int(
                 conn.execute(
@@ -553,7 +548,17 @@ class V2WeatherStore:
                 if sample_wx_cell is not None
                 else (None, None)
             )
-            f_rng = conn.execute("SELECT MIN(date_int), MAX(date_int) FROM forecasts_daily_latest").fetchone()
+            sample_fc_cell = conn.execute(
+                "SELECT MIN(cell_id) FROM forecasts_daily_latest WHERE model_id = 'ecmwf_ifs'"
+            ).fetchone()[0]
+            f_rng = (
+                conn.execute(
+                    "SELECT MIN(date_int), MAX(date_int) FROM forecasts_daily_latest WHERE model_id = 'ecmwf_ifs' AND cell_id = ?",
+                    (sample_fc_cell,),
+                ).fetchone()
+                if sample_fc_cell is not None
+                else conn.execute("SELECT MIN(date_int), MAX(date_int) FROM forecasts_daily_latest").fetchone()
+            )
             sample_aq_cell = conn.execute("SELECT MIN(cell_id) FROM air_quality_daily").fetchone()[0]
             aq_rng = (
                 conn.execute(

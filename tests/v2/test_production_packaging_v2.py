@@ -124,8 +124,8 @@ class _FakeLibsqlConnection:
         if self._conn is None:
             self.sync()
         assert self._conn is not None
-        if sql.strip().upper().startswith("PRAGMA QUICK_CHECK"):
-            raise sqlite3.OperationalError("PRAGMA quick_check simulated unsupported on remote wrapper")
+        if sql.strip().upper().startswith("PRAGMA"):
+            raise AssertionError(f"Forbidden PRAGMA forwarded to libsql: {sql}")
         cur = self._conn.execute(sql, tuple(params)) if params else self._conn.execute(sql)
         return _TupleCursorWrapper(cur)
 
@@ -162,9 +162,9 @@ def test_turso_replica_mode_with_tuple_libsql_adapter_and_secret_redaction(
     monkeypatch.setattr(importlib, "import_module", patched_import)
     monkeypatch.setenv("STORE_MODE", "turso_replica")
     monkeypatch.setenv("TURSO_DB_URL", fake_url)
-    monkeypatch.setenv("TURSO_AUTH_TOKEN", fake_token)
+    monkeypatch.setenv("TURSO_RO_TOKEN", fake_token)
     monkeypatch.setenv("REPLICA_PATH", str(replica_db))
-    monkeypatch.setenv("SYNC_INTERVAL_SECONDS", "60")
+    monkeypatch.delenv("SYNC_INTERVAL_SECONDS", raising=False)
 
     app = create_v2_app()
     with TestClient(app) as client:
@@ -173,10 +173,11 @@ def test_turso_replica_mode_with_tuple_libsql_adapter_and_secret_redaction(
         assert rh.status_code == 200
         hj = rh.json()
         assert hj["status"] == "healthy"
+        assert hj["integrity_check"] == "ok"
         assert hj["store_mode"] == "turso_replica"
         assert hj["db_ready"] is True
         assert hj["last_sync_at_utc"] is not None
-        assert hj["sync_interval_seconds"] == 60
+        assert hj["sync_interval_seconds"] == 3600
         assert hj["latest_data_date"] is not None
         serialized = json.dumps(hj)
         assert fake_url not in serialized
@@ -201,6 +202,11 @@ def test_turso_replica_mode_with_tuple_libsql_adapter_and_secret_redaction(
 
         assert app.state.v2_store.sync_replica() is True
         assert counters["sync_calls"] >= 2
+        rh2 = client.get("/api/v2/health")
+        assert rh2.status_code == 200
+        assert rh2.json()["status"] == "healthy"
+        assert rh2.json()["integrity_check"] == "ok"
+        assert rh2.json()["db_ready"] is True
 
     redacted = redact_v2_diagnostics(f"Failed connecting {fake_url} bearer={fake_token} at /app/replica_data/vn_rainfall_v2.db")
     assert fake_url not in redacted and fake_token not in redacted and "vn_rainfall_v2.db" not in redacted
@@ -208,11 +214,8 @@ def test_turso_replica_mode_with_tuple_libsql_adapter_and_secret_redaction(
 
 def test_turso_replica_missing_credentials_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TURSO_DB_URL", raising=False)
-    monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
-    monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
-    monkeypatch.delenv("TURSO_READONLY_AUTH_TOKEN", raising=False)
-    monkeypatch.delenv("TURSO_DB_TOKEN", raising=False)
-    with pytest.raises(ValueError, match="TURSO_DB_URL"):
+    monkeypatch.delenv("TURSO_RO_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="TURSO_RO_TOKEN"):
         V2WeatherStore(store_mode="turso_replica")
 
 

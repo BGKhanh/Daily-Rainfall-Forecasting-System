@@ -148,7 +148,7 @@ def test_dry_run_plan_without_credentials_and_optional_local_db_smoke(
     db_path = tmp_path / "fixture_v2.db"
     _create_10_table_fixture_db(db_path, history_days_per_cell=6)
 
-    for key in ("TURSO_V2_DB_URL", "TURSO_DB_URL", "TURSO_V2_DB_TOKEN", "TURSO_V2_RW_TOKEN", "TURSO_AUTH_TOKEN"):
+    for key in ("TURSO_DB_URL", "TURSO_RW_TOKEN"):
         monkeypatch.delenv(key, raising=False)
 
     rc = seeder.main(["--db-path", str(db_path), "--env-file", str(tmp_path / "missing.env"), "--dry-run", "--batch-size", "4"])
@@ -178,8 +178,8 @@ def test_seed_full_10_tables_via_fake_libsql_and_second_run_idempotent(
 
     fake_url = "libsql://test-v2-seed.turso.io"
     fake_token = "eyJhbGciOiJFZERTQSJ9.test_rw_token_payload"
-    monkeypatch.setenv("TURSO_V2_DB_URL", fake_url)
-    monkeypatch.setenv("TURSO_V2_DB_TOKEN", fake_token)
+    monkeypatch.setenv("TURSO_DB_URL", fake_url)
+    monkeypatch.setenv("TURSO_RW_TOKEN", fake_token)
 
     write_log = _patch_fake_libsql(monkeypatch, remote_db, fake_url, fake_token)
 
@@ -207,8 +207,8 @@ def test_seed_tables_filter_and_cell_resume_from_partial_cell(
 
     fake_url = "libsql://test-v2-resume.turso.io"
     fake_token = "eyJhbGciOiJFZERTQSJ9.test_resume_rw_token"
-    monkeypatch.setenv("TURSO_V2_DB_URL", fake_url)
-    monkeypatch.setenv("TURSO_V2_DB_TOKEN", fake_token)
+    monkeypatch.setenv("TURSO_DB_URL", fake_url)
+    monkeypatch.setenv("TURSO_RW_TOKEN", fake_token)
 
     # Pre-seed remote with all parent tables, COMPLETE cell_id=10 (8 rows), and HALF cell_id=11 (4 rows)
     with sqlite3.connect(str(remote_db)) as rconn:
@@ -251,11 +251,11 @@ def test_seed_credentials_precedence_redaction_and_invalid_tables(
 ) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "TURSO_V2_DB_URL=libsql://dotenv-url.turso.io\nTURSO_V2_RW_TOKEN=dotenv_rw_secret_1234\n",
+        "TURSO_DB_URL=libsql://dotenv-url.turso.io\nTURSO_RW_TOKEN=dotenv_rw_secret_1234\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("TURSO_V2_DB_URL", "libsql://env-override.turso.io")
-    monkeypatch.setenv("TURSO_V2_DB_TOKEN", "env_override_secret_9999")
+    monkeypatch.setenv("TURSO_DB_URL", "libsql://env-override.turso.io")
+    monkeypatch.setenv("TURSO_RW_TOKEN", "env_override_secret_9999")
     url, tok = seeder.resolve_seed_credentials(env_file=env_file)
     assert url == "libsql://env-override.turso.io"
     assert tok == "env_override_secret_9999"

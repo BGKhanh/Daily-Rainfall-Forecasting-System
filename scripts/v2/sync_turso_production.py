@@ -584,8 +584,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     t0 = time.perf_counter()
-    turso_url = os.environ.get("TURSO_DB_URL", "").strip() or os.environ.get("TURSO_DATABASE_URL", "").strip()
-    turso_token = os.environ.get("TURSO_AUTH_TOKEN", "").strip() or os.environ.get("TURSO_DB_TOKEN", "").strip()
+    turso_url = os.environ.get("TURSO_DB_URL", "").strip()
+    turso_token = os.environ.get("TURSO_RW_TOKEN", "").strip()
 
     hrana_client: Optional[TursoHranaClient] = None
     try:
@@ -605,7 +605,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elif DEFAULT_LOCAL_DB.exists() and args.dry_run:
             cells_by_model = _load_grid_cells_from_sqlite(DEFAULT_LOCAL_DB)
         else:
-            raise SystemExit("Provide --db-path or set TURSO_DB_URL + TURSO_AUTH_TOKEN.")
+            raise SystemExit("Provide --db-path or set TURSO_DB_URL + TURSO_RW_TOKEN.")
 
         if args.dry_run:
             report = plan_dry_run(
