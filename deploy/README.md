@@ -4,7 +4,7 @@
 
 - **Frontend SPA**: Static Vite + React + MapLibre GL bundle host trên **Cloudflare Workers Assets** (`frontend/wrangler.jsonc`), gọi backend qua HTTPS CORS (`VITE_API_BASE_URL`, không có `/` ở cuối).
 - **Backend Serving API**: Python 3.12 non-root runtime container (`Dockerfile`, `requirements-serving.txt`, image `ghcr.io/${GHCR_OWNER:-bgkhanh}/daily-rainfall-forecasting-system:${IMAGE_TAG:-2.0.0}`, RAM `< 120 MiB`, kích thước `< 250 MB`), chạy sau **Caddy TLS reverse proxy** (`reverse_proxy app:8000`).
-- **Database**: **Turso v2.0 Primary** (`libsql://...`) đồng bộ Read-Only Embedded Replica (`TURSO_AUTH_TOKEN --read-only`) vào Docker Named Volume `replica_data` (`/app/replica_data/vn_rainfall_v2.db`).
+- **Database**: **Turso v2.0 Primary** (`libsql://...`) đồng bộ Read-Only Embedded Replica (`TURSO_RO_TOKEN --read-only`) vào Docker Named Volume `replica_data` (`/app/replica_data/vn_rainfall_v2.db`).
 - **Tác vụ đồng bộ định kỳ (GitHub Actions)**:
   - [`.github/workflows/sync-forecast.yml`](../.github/workflows/sync-forecast.yml) (`15 17 * * *`, `30 1 * * *`)
   - [`.github/workflows/sync-archive.yml`](../.github/workflows/sync-archive.yml) (`0 4 * * *`)

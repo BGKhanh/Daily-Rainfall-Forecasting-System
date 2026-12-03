@@ -109,7 +109,7 @@ jobs:
           docker run -d --name ds108-ci-smoke -p 8000:8000 \
             -v /tmp/v2_ci_db/vn_rainfall_v2.db:/data/vn_rainfall_v2.db:ro \
             -e STORE_MODE=local \
-            -e V2_SQLITE_DB_PATH=/data/vn_rainfall_v2.db \
+            -e SQLITE_DB_PATH=/data/vn_rainfall_v2.db \
             -e APP_ENV=production \
             -e CORS_ALLOW_ORIGINS="https://daily-rainfall-forecasting-system.22520630.workers.dev/" \
             ds108-app:ci-smoke

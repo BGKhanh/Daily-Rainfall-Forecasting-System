@@ -27,9 +27,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      # Isolated v2.0 Turso database secrets (NEVER reuse v1.0 TURSO_DB_URL / TURSO_DB_TOKEN)
-      TURSO_DB_URL: ${{ secrets.TURSO_V2_DB_URL }}
-      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_V2_DB_TOKEN }}
+      # Canonical Option A Turso Read-Write credentials (separate from EC2 TURSO_RO_TOKEN)
+      TURSO_DB_URL: ${{ secrets.TURSO_DB_URL }}
+      TURSO_RW_TOKEN: ${{ secrets.TURSO_RW_TOKEN }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -47,11 +47,11 @@ jobs:
       - name: Check Turso v2.0 secret configuration
         id: ctx
         run: |
-          if [ -n "${TURSO_DB_URL}" ] && [ -n "${TURSO_AUTH_TOKEN}" ]; then
+          if [ -n "${TURSO_DB_URL}" ] && [ -n "${TURSO_RW_TOKEN}" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "TURSO_V2_DB_URL / TURSO_V2_DB_TOKEN not configured; skipping remote Turso sync cleanly."
+            echo "TURSO_DB_URL / TURSO_RW_TOKEN not configured; skipping remote Turso sync cleanly."
           fi
 
       - name: Run Open-Meteo v2.0 forecast sync
